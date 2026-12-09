@@ -7,7 +7,7 @@ use crate::utils::{opt_in_gated, set_over_18};
 use bytes::Buf;
 use log::{info, trace, warn};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
@@ -172,8 +172,13 @@ async fn web_session_get(path: &str) -> Result<(WreqResponse, (String, String)),
 
 async fn sessions_get(path: &str, sessions: &[(String, String)], start: usize) -> Result<(WreqResponse, (String, String)), bool> {
 	try_sessions(path, sessions, start, |host, cookie| async move {
-		if set_over_18() && OVER_18_CHECKED.lock().unwrap_or_else(|e| e.into_inner()).insert(cookie.clone()) {
-			tokio::spawn(switch_to_over_18(cookie.clone()));
+		if set_over_18() && claim_over_18_check(&cookie, now_secs()) {
+			let cookie = cookie.clone();
+			tokio::spawn(async move {
+				if !switch_to_over_18(&cookie).await {
+					over_18_failed(&cookie, now_secs());
+				}
+			});
 		}
 		session_get(host, path, &cookie).await
 	})
@@ -308,18 +313,37 @@ where
 	}
 }
 
-/// Sessions whose account was checked for 18+ in this process.
-static OVER_18_CHECKED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+/// Per session, when its 18+ check may run again: never once it worked, after a delay once it failed.
+static OVER_18_CHECKED: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Default::default);
 
-/// Reddit returns NSFW listings only to accounts marked 18+.
-async fn switch_to_over_18(cookie: String) {
-	let label = session_cookies()
-		.into_iter()
-		.find(|(_, c)| *c == cookie)
-		.map_or_else(|| "?".to_string(), |(label, _)| label);
-	let token = match token(&cookie).await {
+const OVER_18_RETRY_SECS: u64 = 300;
+
+/// True when the caller should run the check, which is then not claimed again until it fails.
+fn claim_over_18_check(cookie: &str, now: u64) -> bool {
+	let mut checked = OVER_18_CHECKED.lock().unwrap_or_else(|e| e.into_inner());
+	if checked.get(cookie).is_some_and(|retry_at| *retry_at > now) {
+		return false;
+	}
+	checked.insert(cookie.to_string(), u64::MAX);
+	true
+}
+
+fn over_18_failed(cookie: &str, now: u64) {
+	OVER_18_CHECKED
+		.lock()
+		.unwrap_or_else(|e| e.into_inner())
+		.insert(cookie.to_string(), now + OVER_18_RETRY_SECS);
+}
+
+/// Reddit returns NSFW listings only to accounts marked 18+. False when the account could not be checked or switched.
+async fn switch_to_over_18(cookie: &str) -> bool {
+	let label = session_cookies().into_iter().find(|(_, c)| c == cookie).map_or_else(|| "?".to_string(), |(label, _)| label);
+	let token = match token(cookie).await {
 		Ok(token) => token,
-		Err(e) => return warn!("Couldn't read session {label}'s account preferences: {e}"),
+		Err(e) => {
+			warn!("Couldn't read session {label}'s account preferences: {e}");
+			return false;
+		}
 	};
 	let prefs = match reddit_get_as("/api/v1/me/prefs?raw_json=1".into(), token.clone()).await {
 		Ok(res) if res.status().is_success() => res.json::<Value>().await.map_err(|e| e.to_string()),
@@ -327,13 +351,25 @@ async fn switch_to_over_18(cookie: String) {
 		Err(e) => Err(e),
 	};
 	match prefs {
-		Ok(prefs) if !needs_over_18(&prefs) => {}
+		Ok(prefs) if !needs_over_18(&prefs) => true,
 		Ok(_) => match reddit_set_over_18(&token).await {
-			Ok(res) if res.status().is_success() => info!("Switched session {label}'s account to 18+"),
-			Ok(res) => warn!("Couldn't switch session {label}'s account to 18+: status {}", res.status()),
-			Err(e) => warn!("Couldn't switch session {label}'s account to 18+: {e}"),
+			Ok(res) if res.status().is_success() => {
+				info!("Switched session {label}'s account to 18+");
+				true
+			}
+			Ok(res) => {
+				warn!("Couldn't switch session {label}'s account to 18+: status {}", res.status());
+				false
+			}
+			Err(e) => {
+				warn!("Couldn't switch session {label}'s account to 18+: {e}");
+				false
+			}
 		},
-		Err(e) => warn!("Couldn't read session {label}'s account preferences: {e}"),
+		Err(e) => {
+			warn!("Couldn't read session {label}'s account preferences: {e}");
+			false
+		}
 	}
 }
 
@@ -572,6 +608,16 @@ mod tests {
 		assert_eq!(cached_token("test-mint", 1000), None);
 		keep_token("test-mint-ok", "token".into(), 3600, 1000);
 		assert!(!mint_failed_recently("test-mint-ok", 1000));
+	}
+
+	#[test]
+	fn test_over_18_check_runs_again_only_after_a_failure() {
+		assert!(claim_over_18_check("test-18", 1000));
+		assert!(!claim_over_18_check("test-18", 1000));
+		over_18_failed("test-18", 1000);
+		assert!(!claim_over_18_check("test-18", 1000 + OVER_18_RETRY_SECS - 1));
+		assert!(claim_over_18_check("test-18", 1000 + OVER_18_RETRY_SECS));
+		assert!(!claim_over_18_check("test-18", 1000 + OVER_18_RETRY_SECS));
 	}
 
 	#[test]
