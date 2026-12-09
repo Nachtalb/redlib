@@ -316,6 +316,12 @@ fn region(path: &str) -> Option<String> {
 	param(&format!("?{}", path.split_once('?')?.1), "geo_filter").filter(|region| !region.is_empty() && region != "GLOBAL")
 }
 
+/// Whether `path` is r/popular sorted by Hot. `gql`'s popular feed answers Hot
+/// with Best, so it is tried last there.
+fn popular_hot(path: &str) -> bool {
+	matches!(path.split('?').next().unwrap_or_default().trim_end_matches(".json"), "/r/popular" | "/r/popular/hot")
+}
+
 /// Fetches `path` from the first backend that serves it, and names that backend.
 /// When Reddit refuses or fails, the last good response is served instead.
 pub async fn fetch(path: String, quarantine: bool) -> Result<(Value, &'static str), String> {
@@ -350,6 +356,9 @@ async fn fetch_fresh(path: String, quarantine: bool) -> Result<(Value, &'static 
 			let mut order = order(kind);
 			if region(&path).is_some() {
 				order.sort_by_key(|backend| backend.name() != "json");
+			}
+			if popular_hot(&path) {
+				order.sort_by_key(|backend| backend.name() == "gql");
 			}
 			order
 		}
@@ -548,6 +557,15 @@ mod tests {
 		assert!(!empty_listing(&serde_json::json!({ "data": { "children": [], "after": "t3_x" } })));
 		assert!(!empty_listing(&serde_json::json!({ "data": { "children": [{}], "after": null } })));
 		assert!(!empty_listing(&serde_json::json!([{ "data": { "children": [] } }])));
+	}
+
+	#[test]
+	fn test_popular_hot() {
+		assert!(popular_hot("/r/popular/hot.json?&raw_json=1&geo_filter=GLOBAL"));
+		assert!(popular_hot("/r/popular.json"));
+		assert!(!popular_hot("/r/popular/best.json?raw_json=1"));
+		assert!(!popular_hot("/r/popular/top.json?t=day"));
+		assert!(!popular_hot("/r/rust/hot.json"));
 	}
 
 	#[test]
