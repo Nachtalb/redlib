@@ -2,7 +2,8 @@
 
 use crate::backends::json;
 use crate::server::RequestExt;
-use crate::utils::{error, filter_posts, get_filters, nsfw_landing, parse_post, template, Post, Preferences};
+use crate::subreddit::error_in;
+use crate::utils::{filter_posts, get_filters, nsfw_landing, parse_post, template, Post, Preferences};
 
 use crate::body::Body;
 use askama::Template;
@@ -187,7 +188,7 @@ pub async fn item(req: Request<Body>) -> Result<Response<Body>, String> {
 						Err(msg) => {
 							// Abort entirely if we couldn't get the previous
 							// batch.
-							return error(req, &msg).await;
+							return error_in(req, &msg).await;
 						}
 					}
 				} else {
@@ -207,7 +208,7 @@ pub async fn item(req: Request<Body>) -> Result<Response<Body>, String> {
 		}
 
 		// Process error.
-		Err(msg) => error(req, &msg).await,
+		Err(msg) => error_in(req, &msg).await,
 	}
 }
 

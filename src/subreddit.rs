@@ -100,9 +100,11 @@ pub async fn community(req: Request<Body>) -> Result<Response<Body>, String> {
 	}
 
 	// Request subreddit metadata
+	let mut about_error = None;
 	let sub = if !sub_name.contains('+') && sub_name != subscribed && sub_name != "popular" && sub_name != "all" {
 		// Regular subreddit, with new Reddit's sidebar fetched alongside
 		let (sub, widgets) = tokio::join!(subreddit(&sub_name, quarantined), widgets(&sub_name, quarantined));
+		about_error = sub.as_ref().err().cloned();
 		Subreddit {
 			widgets,
 			..sub.unwrap_or_default()
@@ -192,9 +194,44 @@ pub async fn community(req: Request<Body>) -> Result<Response<Body>, String> {
 					no_posts,
 				}))
 			}
-			Err(msg) => error(req, &msg).await,
+			Err(msg) => match Problem::of_feed(&msg, sub.nsfw, about_error.as_deref()) {
+				Some(found) => problem_error(req, found, Some(&sub_name), &asked).await,
+				None => error(req, &msg).await,
+			},
 		}
 	}
+}
+
+/// What keeps Redlib out of the single subreddit `sub` as a whole, if anything.
+pub async fn problem_of(sub: &str) -> Option<Problem> {
+	if sub.is_empty() || sub.contains('+') {
+		return None;
+	}
+	let about = subreddit(sub, false).await;
+	let (nsfw, about_error) = match &about {
+		Ok(about) => (about.nsfw, None),
+		Err(error) => (false, Some(error.as_str())),
+	};
+	if let Some(found) = about_error.and_then(Problem::of) {
+		return Some(found);
+	}
+	// Same path as the subreddit's own listing, so both share one cached answer
+	let feed_error = json(format!("/r/{sub}/hot.json?&raw_json=1"), false).await.err()?;
+	Problem::of_feed(&feed_error, nsfw, about_error).filter(|found| *found != Problem::Refused)
+}
+
+/// The error message for a failed request inside a subreddit (a post, search,
+/// wiki page): the subreddit's own message when Redlib can't open that either.
+pub async fn error_in(req: Request<Body>, msg: &str) -> Result<Response<Body>, String> {
+	let (text, path) = msg.split_once(" | ").unwrap_or((msg, ""));
+	let sub = req.param("sub").unwrap_or_default();
+	let vague = matches!(Problem::of(text), None | Some(Problem::Refused | Problem::SessionRequired));
+	if vague {
+		if let Some(found) = problem_of(&sub).await {
+			return problem_error(req, found, Some(&sub), path).await;
+		}
+	}
+	error(req, msg).await
 }
 
 // Join items in chunks of 4000 bytes in length for cookies
@@ -452,7 +489,7 @@ pub async fn wiki(req: Request<Body>) -> Result<Response<Body>, String> {
 			prefs: Preferences::new(&req),
 			url,
 		})),
-		Err(msg) => error(req, &msg).await,
+		Err(msg) => error_in(req, &msg).await,
 	}
 }
 
@@ -483,7 +520,7 @@ pub async fn sidebar(req: Request<Body>) -> Result<Response<Body>, String> {
 			prefs: Preferences::new(&req),
 			url,
 		})),
-		Err(msg) => error(req, &msg).await,
+		Err(msg) => error_in(req, &msg).await,
 	}
 }
 

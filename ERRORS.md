@@ -1,6 +1,6 @@
 # Error messages
 
-Each error message in Redlib links to its entry here. An entry says what the message means and what may fix it.
+Each error message in Redlib links to its entry here. An entry says what the message means and what may fix it. Posts, searches and wiki pages inside a subreddit show the subreddit's message.
 
 Most fixes are for the person who hosts the instance and need a Reddit session: see [Reddit session](CONFIGURATION.md#reddit-session). As a visitor you can try [another instance](https://github.com/redlib-org/redlib-instances/blob/main/instances.md).
 

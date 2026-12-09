@@ -342,6 +342,7 @@ async fn fetch_fresh(path: String, quarantine: bool) -> Result<(Value, &'static 
 	let mut failed = false;
 	let mut last_error = None;
 	let mut empty: Option<(Value, &'static str)> = None;
+	let mut needs_session = false;
 
 	let backends: Order = match cursor_owner(&path).filter(|_| kind == Kind::Comments) {
 		Some(owner) => BACKENDS.iter().copied().filter(|backend| backend.name() == owner).collect(),
@@ -377,6 +378,11 @@ async fn fetch_fresh(path: String, quarantine: bool) -> Result<(Value, &'static 
 			Err(Failure::Final(msg)) if quarantine && backend.logged_in() && (msg == "quarantined" || msg == "gated") => msg,
 			// A session gets a gated or quarantined subreddit without the visitor clicking through a warning
 			Err(Failure::Final(msg)) if (msg == "gated" || msg == "quarantined") && !crate::client::session_cookies().is_empty() => msg,
+			// Another backend may still get it with a session
+			Err(Failure::Final(msg)) if msg == Problem::SessionRequired.code() && !crate::client::session_cookies().is_empty() => {
+				needs_session = true;
+				msg
+			}
 			Err(Failure::Final(msg)) => return Err((msg, false)),
 			Err(Failure::Blocked) => {
 				blocked = true;
@@ -392,6 +398,9 @@ async fn fetch_fresh(path: String, quarantine: bool) -> Result<(Value, &'static 
 		last_error = Some(error);
 	}
 
+	if needs_session {
+		return Err((Problem::SessionRequired.code().into(), false));
+	}
 	if let Some(found) = empty {
 		return Ok(found);
 	}
@@ -405,6 +414,10 @@ async fn fetch_fresh(path: String, quarantine: bool) -> Result<(Value, &'static 
 
 /// Turns the errors Reddit reports inside a JSON body into failures.
 async fn check_json(json: Value, path: &str) -> Result<Value, Failure> {
+	if search_redirect(&json, path) {
+		return Err(Failure::Final(Problem::NotFound.code().into()));
+	}
+
 	// If user is suspended
 	if let Some(data) = json.get("data") {
 		if let Some(is_suspended) = data.get("is_suspended").and_then(Value::as_bool) {
@@ -423,7 +436,7 @@ async fn check_json(json: Value, path: &str) -> Result<Value, Failure> {
 			return Err(Failure::Invalid("OAuth token has expired. Please refresh the page!".to_string()));
 		}
 
-		for reason in ["quarantined", "gated", "private", "banned"] {
+		for reason in ["quarantined", "gated", "private", "banned", "gold_only"] {
 			if json["reason"] == reason {
 				return Err(Failure::Final(reason.into()));
 			}
@@ -436,6 +449,12 @@ async fn check_json(json: Value, path: &str) -> Result<Value, Failure> {
 	} else {
 		Ok(json)
 	}
+}
+
+/// Whether `json` is the subreddit search Reddit redirects to from a subreddit that doesn't exist.
+fn search_redirect(json: &Value, path: &str) -> bool {
+	let subreddits = |children: &Vec<Value>| !children.is_empty() && children.iter().all(|child| child["kind"] == "t5");
+	subreddit_of(path).is_some() && !path.contains("/search") && json["data"]["children"].as_array().is_some_and(subreddits)
 }
 
 /// The failure for a response that Reddit did not send as JSON.
@@ -509,6 +528,18 @@ mod tests {
 		assert_eq!(subreddit_of("/r/drugs/comments/abc.json?sort=top"), Some("drugs"));
 		assert_eq!(subreddit_of("/comments/abc.json"), None);
 		assert_eq!(subreddit_of("/by_id/t3_abc.json"), None);
+	}
+
+	#[test]
+	fn test_search_redirect() {
+		let subreddits = serde_json::json!({ "kind": "Listing", "data": { "children": [{ "kind": "t5", "data": {} }] } });
+		let posts = serde_json::json!({ "kind": "Listing", "data": { "children": [{ "kind": "t3", "data": {} }] } });
+		assert!(search_redirect(&subreddits, "/r/nosuchsub/hot.json?raw_json=1"));
+		assert!(search_redirect(&subreddits, "/r/nosuchsub/about.json?raw_json=1"));
+		assert!(!search_redirect(&posts, "/r/rust/hot.json?raw_json=1"));
+		assert!(!search_redirect(&serde_json::json!({ "data": { "children": [] } }), "/r/rust/hot.json"));
+		assert!(!search_redirect(&subreddits, "/subreddits/search.json?q=rust"));
+		assert!(!search_redirect(&subreddits, "/r/rust/search.json?q=rust&type=sr"));
 	}
 
 	#[test]

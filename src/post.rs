@@ -4,6 +4,7 @@ use crate::body::Body;
 use crate::config::get_setting;
 use crate::reddit_health::{self, Outcome};
 use crate::server::RequestExt;
+use crate::subreddit::error_in;
 use crate::utils::{
 	body_html, build_rss_comment_item, build_rss_item, clean_url, enable_rss, error, format_num, get_filters, nsfw_landing, param, parse_post, rewrite_emotes, rss_page_link,
 	rss_response, setting, sfw_only, template, time, val, Author, Awards, Comment, Flair, FlairPart, Post, Preferences,
@@ -82,7 +83,7 @@ pub async fn item(req: Request<Body>) -> Result<Response<Body>, String> {
 			if is_blocked_error(&msg) {
 				reddit_health::record(Outcome::Blocked);
 			}
-			return error(req, &msg).await;
+			return error_in(req, &msg).await;
 		}
 	};
 
