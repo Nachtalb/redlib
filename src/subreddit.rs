@@ -3,8 +3,7 @@
 use crate::body::Body;
 use crate::utils::{
 	build_rss_items, catch_random, clean_url, enable_rss, error, filter_posts, format_num, format_url, get_filters, info, nsfw_landing, param, redirect, rewrite_urls,
-	rss_page_link, rss_page_path, rss_response, setting, should_be_nsfw_gated, template, val, Link, Post, Preferences, Subreddit, Widget, NSFW_NEEDS_SESSION,
-	NSFW_SORT_UNAVAILABLE, RSS_LISTING_SORTS,
+	rss_page_link, rss_page_path, rss_response, setting, should_be_nsfw_gated, template, val, Link, Post, Preferences, Subreddit, Widget, NSFW_NEEDS_SESSION, RSS_LISTING_SORTS,
 };
 use crate::{backends::json, server::RequestExt, server::ResponseExt};
 use askama::Template;
@@ -170,13 +169,10 @@ pub async fn community(req: Request<Body>) -> Result<Response<Body>, String> {
 			no_posts: false,
 		}))
 	} else {
-		let new_or_rising = sort == "new" || sort == "rising";
 		match Post::fetch(&path, quarantined).await {
-			// Reddit refuses an NSFW subreddit's New and Rising to everyone, and its other sorts to all but 18+ accounts
-			Err(msg) if sub.nsfw && new_or_rising && crate::backends::is_blocked_error(&msg) => error(req, &format!("{NSFW_SORT_UNAVAILABLE} | /r/{sub_name}/{sort}")).await,
+			Err(msg) if sub.nsfw && crate::backends::is_blocked_error(&msg) => error(req, &format!("{NSFW_NEEDS_SESSION} | /r/{sub_name}/{sort}")).await,
 			Ok((posts, _)) if sub.nsfw && posts.is_empty() && param(&path, "after").unwrap_or_default().is_empty() => {
-				let msg = if new_or_rising { NSFW_SORT_UNAVAILABLE } else { NSFW_NEEDS_SESSION };
-				error(req, &format!("{msg} | /r/{sub_name}/{sort}")).await
+				error(req, &format!("{NSFW_NEEDS_SESSION} | /r/{sub_name}/{sort}")).await
 			}
 			Ok((mut posts, after)) => {
 				let clean_urls = setting(&req, "clean_urls");
