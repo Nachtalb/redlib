@@ -82,7 +82,7 @@ pub async fn json(path: &str, quarantine: bool) -> Option<Result<Value, String>>
 			let mut variables = feed_variables(path, sort(rest)?);
 			variables["subredditName"] = (*sub).into();
 			variables["includeSubredditInPosts"] = true.into();
-			feed("SubredditFeedElements", SUBREDDIT_FEED_HASH, variables, "/postFeed/elements").await
+			subreddit_feed(&variables).await
 		}
 		_ => return None,
 	})
@@ -415,6 +415,22 @@ fn feed_listing(response: &Value, operation: &str, connection: &str) -> Result<V
 	Ok(post_listing(connection))
 }
 
+async fn subreddit_feed(variables: &Value) -> Result<Value, String> {
+	let mut response = query("SubredditFeedElements", SUBREDDIT_FEED_HASH, variables).await?;
+	if hidden(&response["data"]["postFeed"]) {
+		if let Some((_, token)) = super::cookied_json::next_token().await {
+			response = query_as("SubredditFeedElements", SUBREDDIT_FEED_HASH, variables, Some(&token)).await?;
+		}
+	}
+	feed_listing(&response, "SubredditFeedElements", "/postFeed/elements")
+}
+
+/// Whether Reddit hides a subreddit from logged-out clients that it shows
+/// accounts: NSFW and gated ones. Feeds give no reason.
+fn hidden(node: &Value) -> bool {
+	node["__typename"] == "UnavailableSubreddit" && matches!(node["forbiddenReason"].as_str(), None | Some("UNAVAILABLE_UNVERIFIED_AGE" | "GATED"))
+}
+
 async fn posts_by_ids(ids: Vec<&str>, token: Option<&str>) -> Result<Value, String> {
 	let variables = json_value!({ "ids": ids, "includePostContentPostHint": true, "includePostContentThumbnailEnabled": true });
 	let response = query_as("PostsByIds", POSTS_BY_IDS_HASH, &variables, token).await?;
@@ -535,8 +551,17 @@ pub(crate) const SUBREDDIT_INFO_HASH: &str = "6b9c1679e69097e1c6df364adc11183afe
 const UNAVAILABLE_REASONS: [&str; 4] = ["private", "banned", "quarantined", "gated"];
 
 async fn about(name: &str, quarantine: bool) -> Result<Value, String> {
-	let variables = json_value!({ "subredditName": name, "filterGated": !quarantine, "includeDevvitData": false, "includeRecapFields": false, "includeWelcomePage": false });
+	let mut variables = json_value!({ "subredditName": name, "filterGated": !quarantine, "includeDevvitData": false, "includeRecapFields": false, "includeWelcomePage": false });
 	let response = query("SubredditInfoByName", SUBREDDIT_INFO_HASH, &variables).await?;
+	let node = &response["data"]["subredditInfoByName"];
+	if !hidden(node) {
+		return about_json(node, name);
+	}
+	let Some((_, token)) = super::cookied_json::next_token().await else {
+		return about_json(node, name);
+	};
+	variables["filterGated"] = false.into();
+	let response = query_as("SubredditInfoByName", SUBREDDIT_INFO_HASH, &variables, Some(&token)).await?;
 	about_json(&response["data"]["subredditInfoByName"], name)
 }
 
@@ -1665,5 +1690,17 @@ mod tests {
 		let node = json_value!({ "__typename": "UnavailableSubreddit", "name": "x" });
 		assert_eq!(about_json(&node, "x"), Err("r/x is unavailable".to_string()));
 		assert!(about_json(&fixture("subreddit_info.json")["data"]["subredditInfoByName"], "rust").is_ok());
+	}
+
+	#[test]
+	fn test_hidden_subreddit() {
+		assert!(hidden(&json_value!({ "__typename": "UnavailableSubreddit" })));
+		assert!(hidden(
+			&json_value!({ "__typename": "UnavailableSubreddit", "forbiddenReason": "UNAVAILABLE_UNVERIFIED_AGE" })
+		));
+		assert!(hidden(&json_value!({ "__typename": "UnavailableSubreddit", "forbiddenReason": "GATED" })));
+		assert!(!hidden(&json_value!({ "__typename": "UnavailableSubreddit", "forbiddenReason": "PRIVATE" })));
+		assert!(!hidden(&json_value!({ "__typename": "Subreddit", "name": "rust" })));
+		assert!(!hidden(&Value::Null));
 	}
 }

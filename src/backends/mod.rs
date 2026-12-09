@@ -374,6 +374,8 @@ async fn fetch_fresh(path: String, quarantine: bool) -> Result<(Value, &'static 
 				continue;
 			}
 			Err(Failure::Final(msg)) if quarantine && backend.logged_in() && (msg == "quarantined" || msg == "gated") => msg,
+			// A session gets a gated subreddit without the visitor clicking through a warning
+			Err(Failure::Final(msg)) if msg == "gated" && !crate::client::session_cookies().is_empty() => msg,
 			Err(Failure::Final(msg)) => return Err((msg, false)),
 			Err(Failure::Blocked) => {
 				blocked = true;
@@ -686,7 +688,12 @@ mod tests {
 		crate::client::block_on_shared(async {
 			// quarantine to false to specifically catch when we _don't_ catch it
 			let link = json("/r/drugs/about.json?raw_json=1".into(), false).await;
-			assert_eq!(link, Err("gated".into()));
+			// A session gets the subreddit without the visitor's click-through
+			if crate::client::session_cookies().is_empty() {
+				assert_eq!(link, Err("gated".into()));
+			} else {
+				assert!(link.is_ok(), "{link:?}");
+			}
 		});
 	}
 }
