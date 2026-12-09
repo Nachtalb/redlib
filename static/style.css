@@ -163,11 +163,11 @@ body {
 }
 
 body.card {
-    min-height: calc(100vh - 30px);
+    min-height: calc(100vh - 30px - var(--update-bar, 0px));
 }
 
 body.fixed_navbar {
-    min-height: calc(100vh - 90px);
+    min-height: calc(100vh - 90px - var(--update-bar, 0px));
     padding-top: 60px;
 }
 
@@ -2439,6 +2439,8 @@ body > footer.has_update {
     display: none;
 }
 body.update_footer_shown {
+    /* Taken off min-height so the second footer row adds no scrolling */
+    --update-bar: var(--footer-height);
     padding-bottom: calc(2 * var(--footer-height));
 }
 /* Same bar at the top while a page is served from the stale cache */
@@ -2612,7 +2614,7 @@ body.update_footer_shown {
     }
 
     body.fixed_navbar {
-        min-height: calc(100vh - 75px);
+        min-height: calc(100vh - 75px - var(--update-bar, 0px));
         padding-top: 45px;
         #subreddit {
             margin: 49px 0 0;
