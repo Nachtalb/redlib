@@ -349,6 +349,7 @@ async fn fetch_fresh(path: String, quarantine: bool) -> Result<(Value, &'static 
 	let mut last_error = None;
 	let mut empty: Option<(Value, &'static str)> = None;
 	let mut needs_session = false;
+	let mut denied: Option<String> = None;
 
 	let backends: Order = match cursor_owner(&path).filter(|_| kind == Kind::Comments) {
 		Some(owner) => BACKENDS.iter().copied().filter(|backend| backend.name() == owner).collect(),
@@ -386,7 +387,13 @@ async fn fetch_fresh(path: String, quarantine: bool) -> Result<(Value, &'static 
 			}
 			Err(Failure::Final(msg)) if quarantine && backend.logged_in() && (msg == "quarantined" || msg == "gated") => msg,
 			// A session may get what Reddit refuses logged out: its account can opt in, be a member or have Premium
-			Err(Failure::Final(msg)) if ["gated", "quarantined", "private", "gold_only"].contains(&msg.as_str()) && !crate::client::session_cookies().is_empty() => msg,
+			Err(Failure::Final(msg)) if ["gated", "quarantined", "private", "gold_only"].contains(&msg.as_str()) && !crate::client::session_cookies().is_empty() => {
+				// Only the session's own refusal means its account has no access
+				if backend.logged_in() {
+					denied = Some(msg.clone());
+				}
+				msg
+			}
 			// Another backend may still get it with a session
 			Err(Failure::Final(msg)) if msg == Problem::SessionRequired.code() && !crate::client::session_cookies().is_empty() => {
 				needs_session = true;
@@ -412,6 +419,10 @@ async fn fetch_fresh(path: String, quarantine: bool) -> Result<(Value, &'static 
 	}
 	if let Some(found) = empty {
 		return Ok(found);
+	}
+	// The session's account has no access, so a stale page must not be served
+	if let Some(msg) = denied {
+		return Err((msg, false));
 	}
 
 	let msg = match last_error {
