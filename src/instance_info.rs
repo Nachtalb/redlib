@@ -42,6 +42,7 @@ pub async fn instance_info(req: Request<Body>) -> Result<Response<Body>, String>
 				reddit_url: String::new(),
 				blocked: false,
 				subreddits: Vec::new(),
+				nsfw_sub: String::new(),
 				prefs: Preferences::new(&req),
 				url: req.uri().to_string(),
 			}

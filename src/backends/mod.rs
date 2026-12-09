@@ -300,6 +300,12 @@ fn cursor_owner(path: &str) -> Option<&'static str> {
 	})
 }
 
+/// Whether a listing `json` answers with no posts and no next page, as when
+/// Reddit's filters drop every post of an NSFW sub for a session that has NSFW off.
+fn empty_listing(json: &Value) -> bool {
+	json["data"]["children"].as_array().is_some_and(Vec::is_empty) && json["data"]["after"].is_null()
+}
+
 /// The r/popular region `path` asks for, unless it's global. Only `json`
 /// applies it, so it is tried first.
 fn region(path: &str) -> Option<String> {
@@ -334,6 +340,7 @@ async fn fetch_fresh(path: String, quarantine: bool) -> Result<(Value, &'static 
 	let mut blocked = false;
 	let mut failed = false;
 	let mut last_error = None;
+	let mut empty: Option<(Value, &'static str)> = None;
 
 	let backends: Order = match cursor_owner(&path).filter(|_| kind == Kind::Comments) {
 		Some(owner) => BACKENDS.iter().copied().filter(|backend| backend.name() == owner).collect(),
@@ -347,10 +354,17 @@ async fn fetch_fresh(path: String, quarantine: bool) -> Result<(Value, &'static 
 	};
 	for backend in backends.into_iter().filter(|backend| usable(kind, *backend)) {
 		let result = backend.fetch(&path, quarantine).await;
-		if let Some(outcome) = outcome(&result, quarantine && backend.logged_in()) {
-			ranking(kind).record(backend.name(), outcome, Instant::now());
+		let empty_answer = matches!(&result, Ok(json) if kind == Kind::Listing && empty_listing(json));
+		if !empty_answer {
+			if let Some(outcome) = outcome(&result, quarantine && backend.logged_in()) {
+				ranking(kind).record(backend.name(), outcome, Instant::now());
+			}
 		}
 		let error = match result {
+			Ok(json) if empty_answer => {
+				empty.get_or_insert((json, backend.name()));
+				continue;
+			}
 			Ok(json) => {
 				stale::store(&path, quarantine, &json, backend.name());
 				return Ok((json, backend.name()));
@@ -373,6 +387,10 @@ async fn fetch_fresh(path: String, quarantine: bool) -> Result<(Value, &'static 
 		};
 		warn!("{} {} failed for {path}: {error}", kind.name(), backend.name());
 		last_error = Some(error);
+	}
+
+	if let Some(found) = empty {
+		return Ok(found);
 	}
 
 	let msg = match last_error {
@@ -474,6 +492,14 @@ mod tests {
 
 	fn names(order: &[&dyn Backend]) -> Vec<&'static str> {
 		order.iter().map(|backend| backend.name()).collect()
+	}
+
+	#[test]
+	fn test_empty_listing() {
+		assert!(empty_listing(&serde_json::json!({ "data": { "children": [], "after": null } })));
+		assert!(!empty_listing(&serde_json::json!({ "data": { "children": [], "after": "t3_x" } })));
+		assert!(!empty_listing(&serde_json::json!({ "data": { "children": [{}], "after": null } })));
+		assert!(!empty_listing(&serde_json::json!([{ "data": { "children": [] } }])));
 	}
 
 	#[test]

@@ -10,7 +10,7 @@
 
 use super::{is_blocked_error, json as reddit_json, Backend, Failure, Fetch, Kind};
 use crate::client::{ALTERNATIVE_REDDIT_URL_BASE, CLIENT, DESKTOP_CLIENT};
-use crate::utils::{enable_scrape_fallback, param, scrape_comment_prefetch};
+use crate::utils::{enable_scrape_fallback, param, scrape_comment_prefetch, NSFW_SORT_UNAVAILABLE};
 use cached::proc_macro::cached;
 use chrono::DateTime;
 use log::{trace, warn};
@@ -121,8 +121,16 @@ pub(super) async fn combined_feed(path: &str, quarantine: bool, session: Option<
 	if let Some(children) = posts["data"]["children"].as_array_mut() {
 		children.sort_by_key(|post| ids.iter().position(|id| id.strip_prefix("t3_") == post["data"]["id"].as_str()));
 	}
+	if hydration_lost(&ids, &posts) {
+		return Err(Failure::Final(format!("{NSFW_SORT_UNAVAILABLE} | {page}")));
+	}
 	posts["data"]["after"] = after.into();
 	Ok(posts)
+}
+
+/// Reddit lists the IDs of NSFW posts on new/rising but `/by_id` withholds them all from logged-out visitors.
+fn hydration_lost(ids: &[String], posts: &Value) -> bool {
+	!ids.is_empty() && posts["data"]["children"].as_array().is_none_or(Vec::is_empty)
 }
 
 /// The reddit.com page for a combined feed's API `path`, `None` for other
@@ -671,6 +679,14 @@ fn unix_time(timestamp: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn test_hydration_lost() {
+		let ids = vec!["t3_a".to_string()];
+		assert!(hydration_lost(&ids, &listing(Vec::new())));
+		assert!(!hydration_lost(&ids, &listing(vec![json!({"data": {"id": "a"}})])));
+		assert!(!hydration_lost(&[], &listing(Vec::new())));
+	}
 
 	#[tokio::test]
 	async fn test_shreddit_fragment_rejects_other_paths() {
