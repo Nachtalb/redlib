@@ -3,6 +3,7 @@ pub mod body;
 pub mod client;
 pub mod config;
 pub mod duplicates;
+pub mod errors;
 pub mod instance_info;
 pub mod oauth;
 pub mod oauth_resources;

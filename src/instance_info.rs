@@ -40,7 +40,7 @@ pub async fn instance_info(req: Request<Body>) -> Result<Response<Body>, String>
 				msg: "Error: Invalid info extension".into(),
 				detail: String::new(),
 				reddit_url: String::new(),
-				blocked: false,
+				help: String::new(),
 				subreddits: Vec::new(),
 				prefs: Preferences::new(&req),
 				url: req.uri().to_string(),

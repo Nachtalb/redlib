@@ -3,6 +3,7 @@
 
 use crate::body::Body;
 use crate::config::{self, get_setting};
+use crate::errors::Problem;
 use crate::redgifs;
 use crate::{backends::json, server::RequestExt};
 use askama::Template;
@@ -577,16 +578,13 @@ pub struct ErrorTemplate {
 	pub msg: String,
 	pub detail: String,
 	pub reddit_url: String,
-	/// Show instance hosts how to get past Reddit's block.
-	pub blocked: bool,
+	/// The message's entry in ERRORS.md, if it has one.
+	pub help: String,
 	/// Subreddits of a combined feed Reddit blocked, linked one by one.
 	pub subreddits: Vec<String>,
 	pub prefs: Preferences,
 	pub url: String,
 }
-
-pub const NSFW_NEEDS_SESSION: &str =
-	"NSFW subreddits need a logged-in Reddit session: Reddit only lists NSFW subreddits for accounts marked 18+, and returned no posts for this one.";
 
 #[derive(Template)]
 #[template(path = "info.html")]
@@ -1741,35 +1739,38 @@ pub fn redirect(path: &str) -> Response<Body> {
 		.unwrap_or_default()
 }
 
-/// Renders a generic error landing page.
+/// Renders the error message for `msg`, a backend's `"Title: detail | /reddit/path"` or `"<problem code> | /reddit/path"`.
 pub async fn error(req: Request<Body>, msg: &str) -> Result<Response<Body>, String> {
-	error!("Error page rendered: {}", msg.split('|').next().unwrap_or_default());
-	let url = req.uri().to_string();
-	// "Title: detail | /reddit/path"
 	let (text, path) = msg.split_once(" | ").unwrap_or((msg, ""));
+	if let Some(problem) = Problem::of(text) {
+		let sub = req.param("sub").or_else(|| crate::backends::subreddit_of(path).map(str::to_string));
+		return problem_error(req, problem, sub.as_deref(), path).await;
+	}
 	let (title, detail) = text.split_once(": ").unwrap_or((text, ""));
-	let blocked = crate::backends::is_blocked_error(msg) || msg.starts_with(NSFW_NEEDS_SESSION);
-	let subreddits = if blocked { combined_feed_subreddits(path) } else { Vec::new() };
-	let (title, detail) = if subreddits.is_empty() {
-		(title, detail)
-	} else {
-		(
-			"Reddit blocked this combined feed (403)",
-			"Feeds that combine several subreddits, like your front page or r/a+b, can only be loaded through Reddit's JSON API, and Reddit refuses that API to this instance. Single subreddits still work, so you can open them one by one.",
-		)
-	};
+	render_error(req, title.to_string(), detail, String::new(), path, Vec::new())
+}
+
+/// Renders the error message of `problem` for r/`sub`, asked from Reddit as `path`.
+pub async fn problem_error(req: Request<Body>, problem: Problem, sub: Option<&str>, path: &str) -> Result<Response<Body>, String> {
+	let subreddits = if problem == Problem::Refused { combined_feed_subreddits(path) } else { Vec::new() };
+	let problem = if subreddits.is_empty() { problem } else { Problem::RefusedFeed };
+	render_error(req, problem.message(sub), "", problem.help_url(), path, subreddits)
+}
+
+fn render_error(req: Request<Body>, msg: String, detail: &str, help: String, path: &str, subreddits: Vec<String>) -> Result<Response<Body>, String> {
+	error!("Error message rendered: {msg}");
 	let body = ErrorTemplate {
-		msg: title.to_string(),
+		msg,
 		detail: detail.to_string(),
 		reddit_url: if path.starts_with('/') {
 			format!("https://www.reddit.com{path}")
 		} else {
 			path.to_string()
 		},
-		blocked,
+		help,
 		subreddits,
 		prefs: Preferences::new(&req),
-		url,
+		url: req.uri().to_string(),
 	}
 	.render()
 	.unwrap_or_default();

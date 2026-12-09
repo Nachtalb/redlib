@@ -1,12 +1,10 @@
 {% extends "base.html" %}
-{% block title %}Error: {{ msg }}{% endblock %}
+{% block title %}{% if help.is_empty() %}Error: {% endif %}{{ msg }}{% endblock %}
 {% block sortstyle %}{% endblock %}
 {% block content %}
     <div id="error">
-        <h1>{{ msg }}</h1>
-        {% if !detail.is_empty() || blocked %}<p class="error_detail">{{ detail }}
-            {% if !subreddits.is_empty() %}</p><p class="error_detail">If you host this instance, setting <a href="https://github.com/Nachtalb/redlib/blob/main/CONFIGURATION.md#reddit-session"><code>REDLIB_REDDIT_COOKIE</code></a> usually fixes it.
-            {% else if blocked %}If you host this instance, set or renew <a href="https://github.com/Nachtalb/redlib/blob/main/CONFIGURATION.md#reddit-session"><code>REDLIB_REDDIT_COOKIE</code></a>.{% endif %}</p>{% endif %}
+        <h1>{% if help.is_empty() %}{{ msg }}{% else if let Some((start, last)) = msg.rsplit_once(' ') %}{{ start }} <span>{{ last }}&nbsp;<a class="error_help" href="{{ help }}" title="Open documentation" aria-label="Open documentation"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg></a></span>{% else %}{{ msg }}&nbsp;<a class="error_help" href="{{ help }}" title="Open documentation" aria-label="Open documentation"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg></a>{% endif %}</h1>
+        {% if !detail.is_empty() %}<p class="error_detail">{{ detail }}</p>{% endif %}
         {% if !subreddits.is_empty() %}
             <ul class="error_subreddits">
                 {% for sub in subreddits %}

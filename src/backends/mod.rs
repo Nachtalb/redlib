@@ -18,6 +18,7 @@ pub mod scraped;
 pub mod stale;
 
 use crate::config::get_setting;
+use crate::errors::Problem;
 use crate::oauth::force_refresh_token;
 use crate::utils::param;
 use cached::proc_macro::cached;
@@ -341,6 +342,7 @@ async fn fetch_fresh(path: String, quarantine: bool) -> Result<(Value, &'static 
 	let mut failed = false;
 	let mut last_error = None;
 	let mut empty: Option<(Value, &'static str)> = None;
+	let mut needs_session = false;
 
 	let backends: Order = match cursor_owner(&path).filter(|_| kind == Kind::Comments) {
 		Some(owner) => BACKENDS.iter().copied().filter(|backend| backend.name() == owner).collect(),
@@ -376,6 +378,11 @@ async fn fetch_fresh(path: String, quarantine: bool) -> Result<(Value, &'static 
 			Err(Failure::Final(msg)) if quarantine && backend.logged_in() && (msg == "quarantined" || msg == "gated") => msg,
 			// A session gets a gated or quarantined subreddit without the visitor clicking through a warning
 			Err(Failure::Final(msg)) if (msg == "gated" || msg == "quarantined") && !crate::client::session_cookies().is_empty() => msg,
+			// Another backend may still get it with a session
+			Err(Failure::Final(msg)) if msg == Problem::SessionRequired.code() && !crate::client::session_cookies().is_empty() => {
+				needs_session = true;
+				msg
+			}
 			Err(Failure::Final(msg)) => return Err((msg, false)),
 			Err(Failure::Blocked) => {
 				blocked = true;
@@ -391,6 +398,9 @@ async fn fetch_fresh(path: String, quarantine: bool) -> Result<(Value, &'static 
 		last_error = Some(error);
 	}
 
+	if needs_session {
+		return Err((Problem::SessionRequired.code().into(), false));
+	}
 	if let Some(found) = empty {
 		return Ok(found);
 	}
@@ -404,11 +414,15 @@ async fn fetch_fresh(path: String, quarantine: bool) -> Result<(Value, &'static 
 
 /// Turns the errors Reddit reports inside a JSON body into failures.
 async fn check_json(json: Value, path: &str) -> Result<Value, Failure> {
+	if search_redirect(&json, path) {
+		return Err(Failure::Final(Problem::NotFound.code().into()));
+	}
+
 	// If user is suspended
 	if let Some(data) = json.get("data") {
 		if let Some(is_suspended) = data.get("is_suspended").and_then(Value::as_bool) {
 			if is_suspended {
-				return Err(Failure::Final("suspended".into()));
+				return Err(Failure::Final(Problem::UserSuspended.code().into()));
 			}
 		}
 	}
@@ -422,7 +436,7 @@ async fn check_json(json: Value, path: &str) -> Result<Value, Failure> {
 			return Err(Failure::Invalid("OAuth token has expired. Please refresh the page!".to_string()));
 		}
 
-		for reason in ["quarantined", "gated", "private", "banned"] {
+		for reason in ["quarantined", "gated", "private", "banned", "gold_only"] {
 			if json["reason"] == reason {
 				return Err(Failure::Final(reason.into()));
 			}
@@ -435,6 +449,12 @@ async fn check_json(json: Value, path: &str) -> Result<Value, Failure> {
 	} else {
 		Ok(json)
 	}
+}
+
+/// Whether `json` is the subreddit search Reddit redirects to from a subreddit that doesn't exist.
+fn search_redirect(json: &Value, path: &str) -> bool {
+	let subreddits = |children: &Vec<Value>| !children.is_empty() && children.iter().all(|child| child["kind"] == "t5");
+	subreddit_of(path).is_some() && !path.contains("/search") && json["data"]["children"].as_array().is_some_and(subreddits)
 }
 
 /// The failure for a response that Reddit did not send as JSON.
@@ -476,10 +496,10 @@ fn non_json_response_error(status: u16, parse_error: &str, path: &str) -> String
 	format!("Failed to parse page JSON data: {parse_error} | {path}")
 }
 
-const BLOCKED_ERROR_PREFIX: &str = "Reddit blocked this request (403 Forbidden)";
+const BLOCKED_ERROR_PREFIX: &str = Problem::Refused.code();
 
 fn blocked_error(path: &str) -> String {
-	format!("{BLOCKED_ERROR_PREFIX}: Reddit only serves this page to logged-in sessions. | {path}")
+	format!("{BLOCKED_ERROR_PREFIX} | {path}")
 }
 
 /// Whether `json()` failed because Reddit only serves the page to logged-in sessions.
@@ -488,7 +508,7 @@ pub fn is_blocked_error(msg: &str) -> bool {
 }
 
 /// The subreddit of an `/r/<sub>/...` API path.
-fn subreddit_of(path: &str) -> Option<&str> {
+pub(crate) fn subreddit_of(path: &str) -> Option<&str> {
 	path.strip_prefix("/r/")?.split(['/', '?', '.']).next().filter(|sub| !sub.is_empty())
 }
 
@@ -508,6 +528,18 @@ mod tests {
 		assert_eq!(subreddit_of("/r/drugs/comments/abc.json?sort=top"), Some("drugs"));
 		assert_eq!(subreddit_of("/comments/abc.json"), None);
 		assert_eq!(subreddit_of("/by_id/t3_abc.json"), None);
+	}
+
+	#[test]
+	fn test_search_redirect() {
+		let subreddits = serde_json::json!({ "kind": "Listing", "data": { "children": [{ "kind": "t5", "data": {} }] } });
+		let posts = serde_json::json!({ "kind": "Listing", "data": { "children": [{ "kind": "t3", "data": {} }] } });
+		assert!(search_redirect(&subreddits, "/r/nosuchsub/hot.json?raw_json=1"));
+		assert!(search_redirect(&subreddits, "/r/nosuchsub/about.json?raw_json=1"));
+		assert!(!search_redirect(&posts, "/r/rust/hot.json?raw_json=1"));
+		assert!(!search_redirect(&serde_json::json!({ "data": { "children": [] } }), "/r/rust/hot.json"));
+		assert!(!search_redirect(&subreddits, "/subreddits/search.json?q=rust"));
+		assert!(!search_redirect(&subreddits, "/r/rust/search.json?q=rust&type=sr"));
 	}
 
 	#[test]
@@ -639,12 +671,12 @@ mod tests {
 		// Reddit's block page is HTML, so serde fails on it. The message the
 		// user sees must not blame JSON parsing.
 		let msg = non_json_response_error(403, "expected value at line 1 column 1", "/r/politics/comments/1x9xx9e/.json?&sort=confidence&raw_json=1");
-		assert!(msg.contains("403"), "{msg}");
 		assert!(!msg.contains("Failed to parse page JSON data"), "{msg}");
 
-		// The error page links the setting that makes the page work again.
+		// The error message links the ERRORS.md entry that names the setting to try.
 		assert!(is_blocked_error(&msg), "{msg}");
-		assert!(include_str!("../../templates/error.html").contains("REDLIB_REDDIT_COOKIE"));
+		assert_eq!(Problem::of(msg.split(" | ").next().unwrap()), Some(Problem::Refused));
+		assert!(include_str!("../../ERRORS.md").contains("REDLIB_REDDIT_COOKIE"));
 		assert!(msg.contains("/r/politics/comments/1x9xx9e/.json"), "{msg}");
 		assert_eq!(msg, blocked_error("/r/politics/comments/1x9xx9e/.json?&sort=confidence&raw_json=1"));
 	}

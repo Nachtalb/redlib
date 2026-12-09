@@ -1,8 +1,9 @@
 #![allow(clippy::cmp_owned)]
 use crate::body::Body;
+use crate::errors::Problem;
 use crate::utils::{
-	build_rss_items, enable_rss, error, filter_posts, format_url, get_filters, nsfw_landing, param, rss_page_link, rss_response, setting, should_be_nsfw_gated, template, Post,
-	Preferences, User, RSS_USER_LISTINGS,
+	build_rss_items, enable_rss, error, filter_posts, format_url, get_filters, nsfw_landing, param, problem_error, rss_page_link, rss_response, setting, should_be_nsfw_gated,
+	template, Post, Preferences, User, RSS_USER_LISTINGS,
 };
 use crate::{backends::json, server::RequestExt};
 use askama::Template;
@@ -56,7 +57,9 @@ pub async fn profile(req: Request<Body>) -> Result<Response<Body>, String> {
 	let username = req.param("name").unwrap_or_default();
 
 	// Retrieve info from user about page.
-	let user = user(&username).await.unwrap_or_default();
+	let about = user(&username).await;
+	let about_error = about.as_ref().err().cloned();
+	let user = about.unwrap_or_default();
 
 	let req_url = req.uri().to_string();
 	// Return landing page if this post if this Reddit deems this user NSFW,
@@ -104,9 +107,16 @@ pub async fn profile(req: Request<Body>) -> Result<Response<Body>, String> {
 					no_posts,
 				}))
 			}
-			// If there is an error show error page
-			Err(msg) => error(req, &msg).await,
+			Err(msg) => listing_error(req, &username, about_error.as_deref(), &msg).await,
 		}
+	}
+}
+
+/// The error message for a failed listing of u/`name`.
+async fn listing_error(req: Request<Body>, name: &str, about_error: Option<&str>, msg: &str) -> Result<Response<Body>, String> {
+	match Problem::of_user(msg, about_error) {
+		Some(found) => problem_error(req, found, Some(name), &format!("/user/{name}")).await,
+		None => error(req, msg).await,
 	}
 }
 
@@ -152,8 +162,13 @@ pub async fn rss(req: Request<Body>) -> Result<Response<Body>, String> {
 	}
 
 	let path = format!("/user/{user_str}/{listing}.json?{}&raw_json=1", req.uri().query().unwrap_or_default());
-	let user_obj = user(&user_str).await.unwrap_or_default();
-	let (posts, _) = Post::fetch(&path, false).await?;
+	let about = user(&user_str).await;
+	let about_error = about.as_ref().err().cloned();
+	let user_obj = about.unwrap_or_default();
+	let posts = match Post::fetch(&path, false).await {
+		Ok((posts, _)) => posts,
+		Err(msg) => return listing_error(req, &user_str, about_error.as_deref(), &msg).await,
+	};
 
 	let title = match listing.as_str() {
 		"submitted" => format!("Posts by u/{user_str}"),

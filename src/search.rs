@@ -1,10 +1,12 @@
 #![allow(clippy::cmp_owned)]
 use crate::body::Body;
-use crate::utils::{self, catch_random, clean_url, error, filter_posts, format_num, format_url, get_filters, param, redirect, setting, template, val, Post, Preferences};
+use crate::utils::{
+	self, catch_random, clean_url, error, filter_posts, format_num, format_url, get_filters, param, problem_error, redirect, setting, template, val, Post, Preferences,
+};
 use crate::{
 	backends::json,
 	server::RequestExt,
-	subreddit::{can_access_quarantine, quarantine},
+	subreddit::{error_in, problem_of},
 };
 use askama::Template;
 use hyper::{Request, Response};
@@ -155,7 +157,6 @@ pub async fn find(req: Request<Body>) -> Result<Response<Body>, String> {
 	}
 
 	let sub = req.param("sub").unwrap_or_default();
-	let quarantined = can_access_quarantine(&req, &sub);
 	// Handle random subreddits
 	if let Ok(random) = catch_random(&sub, "/find").await {
 		return Ok(random);
@@ -241,8 +242,15 @@ pub async fn find(req: Request<Body>) -> Result<Response<Body>, String> {
 		encode(&params.restrict_sr),
 		encode(&after)
 	);
-	match Post::fetch(&posts_path, quarantined).await {
+	match Post::fetch(&posts_path, false).await {
 		Ok((mut posts, after)) => {
+			// Reddit answers a search inside a subreddit it hides with no results
+			let sub = req.param("sub").unwrap_or_default();
+			if posts.is_empty() {
+				if let Some(found) = problem_of(&sub).await {
+					return problem_error(req, found, Some(&sub), &posts_path).await;
+				}
+			}
 			let clean_urls = setting(&req, "clean_urls");
 			if clean_urls == "on".to_owned() {
 				posts.iter_mut().for_each(|post| post.media.url = clean_url(post.media.url.clone()));
@@ -255,14 +263,7 @@ pub async fn find(req: Request<Body>) -> Result<Response<Body>, String> {
 			page.params.after = encode(&after);
 			Ok(template(&page))
 		}
-		Err(msg) => {
-			if msg == "quarantined" || msg == "gated" {
-				let sub = req.param("sub").unwrap_or_default();
-				Ok(quarantine(&req, sub, &msg))
-			} else {
-				error(req, &msg).await
-			}
-		}
+		Err(msg) => error_in(req, &msg).await,
 	}
 }
 

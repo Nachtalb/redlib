@@ -7,6 +7,7 @@
 
 use super::{json as reddit_json, Backend, Failure, Fetch, Kind};
 use crate::client::{CLIENT, OAUTH_CLIENT};
+use crate::errors::Problem;
 use crate::oauth::force_refresh_token;
 use crate::utils::{enable_gql, format_url, is_safe_link, opt_in_gated, opt_in_quarantined, param};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -50,7 +51,7 @@ impl Backend for Gql {
 				// Quarantined subreddits stay unavailable here even after opting
 				// in, so let the next backend try.
 				Some(Err(reason)) if quarantine && (reason == "quarantined" || reason == "gated") => Err(Failure::Unsupported),
-				Some(Err(reason)) if UNAVAILABLE_REASONS.contains(&reason.as_str()) => Err(Failure::Final(reason)),
+				Some(Err(reason)) if UNAVAILABLE_REASONS.contains(&reason.as_str()) || reason == Problem::SessionRequired.code() => Err(Failure::Final(reason)),
 				Some(result) => result.map_err(Failure::Invalid),
 			}
 		})
@@ -442,6 +443,9 @@ async fn subreddit_feed(variables: &Value) -> Result<Value, String> {
 			}
 		}
 	}
+	if hidden(&response["data"]["postFeed"]) {
+		return Err(Problem::SessionRequired.code().into());
+	}
 	feed_listing(&response, "SubredditFeedElements", "/postFeed/elements")
 }
 
@@ -577,8 +581,8 @@ fn post(node: &Value) -> Option<Value> {
 
 pub(crate) const SUBREDDIT_INFO_HASH: &str = "6b9c1679e69097e1c6df364adc11183afe6e2b6545dd1c0c1cc8f7490448c3e5";
 
-/// Why Reddit won't show a subreddit, as the JSON API's `reason` names it.
-const UNAVAILABLE_REASONS: [&str; 4] = ["private", "banned", "quarantined", "gated"];
+/// Why Reddit won't show a subreddit or user, as the JSON API's `reason` names it.
+const UNAVAILABLE_REASONS: [&str; 8] = ["private", "banned", "quarantined", "gated", "gold_only", "not_found", "suspended", "user_not_found"];
 
 fn about_variables(name: &str, filter_gated: bool) -> Value {
 	json_value!({ "subredditName": name, "filterGated": filter_gated, "includeDevvitData": false, "includeRecapFields": false, "includeWelcomePage": false })
@@ -679,10 +683,15 @@ fn opted_in(result: Result<Value, String>, what: &str) -> bool {
 }
 
 /// The `about.json` of a `SubredditInfoByName` node, or why Reddit won't show
-/// the subreddit (`private`, `banned`, `quarantined` or `gated`).
+/// the subreddit (`private`, `banned`, `quarantined`, `gated`, `gold_only` or `not_found`).
 fn about_json(node: &Value, name: &str) -> Result<Value, String> {
+	if node.is_null() {
+		return Err("not_found".into());
+	}
 	if node["__typename"] == "UnavailableSubreddit" {
 		return Err(match node["forbiddenReason"].as_str() {
+			// Logged out, a gated subreddit only differs from an NSFW one by its warning
+			Some("UNAVAILABLE_UNVERIFIED_AGE") if !node["interstitialWarningMessage"].is_null() => "gated".into(),
 			Some(reason) => reason.to_lowercase(),
 			None => format!("r/{name} is unavailable"),
 		});
@@ -964,7 +973,17 @@ const COMMENTS_BY_IDS_HASH: &str = "51ab9f2e0eb87b6dac9aac02012ba7046049e516ec55
 
 async fn user_about(name: &str) -> Result<Value, String> {
 	let response = query("UserProfileDetails", PROFILE_HASH, &json_value!({ "username": name })).await?;
-	user(&response["data"]["redditorInfoByName"]).ok_or_else(|| format!("u/{name} not found"))
+	user_json(&response["data"]["redditorInfoByName"], name)
+}
+
+/// A user's `about.json`, or why Reddit won't show the user (`suspended` or `user_not_found`).
+fn user_json(redditor: &Value, name: &str) -> Result<Value, String> {
+	match redditor["__typename"].as_str() {
+		Some("UnavailableRedditor") => Err(Problem::UserSuspended.code().into()),
+		Some("DeletedRedditor") => Err(Problem::UserNotFound.code().into()),
+		_ if redditor.is_null() => Err(Problem::UserNotFound.code().into()),
+		_ => user(redditor).ok_or_else(|| format!("u/{name} not found")),
+	}
 }
 
 /// Converts a GraphQL redditor into a user of the JSON API (`about.json`).
@@ -1751,6 +1770,15 @@ mod tests {
 
 	#[test]
 	fn test_user_fixtures() {
+		for (node, expected) in [
+			(json_value!({ "__typename": "UnavailableRedditor", "id": "t2_r3p3z" }), "suspended"),
+			(json_value!({ "__typename": "DeletedRedditor", "id": "t2_0" }), "user_not_found"),
+			(Value::Null, "user_not_found"),
+		] {
+			assert_eq!(user_json(&node, "x"), Err(expected.to_string()));
+			assert!(UNAVAILABLE_REASONS.contains(&expected) && Problem::of(expected).is_some());
+		}
+		assert!(user_json(&fixture("profile.json")["data"]["redditorInfoByName"], "spez").is_ok());
 		let about = user(&fixture("profile.json")["data"]["redditorInfoByName"]).unwrap();
 		assert_eq!(about["data"]["name"], "spez");
 		assert_eq!(about["data"]["total_karma"], 941258);
@@ -1796,10 +1824,23 @@ mod tests {
 
 	#[test]
 	fn test_unavailable_subreddits() {
-		for (reason, expected) in [("PRIVATE", "private"), ("BANNED", "banned"), ("QUARANTINED", "quarantined"), ("GATED", "gated")] {
+		for (reason, expected) in [
+			("PRIVATE", "private"),
+			("BANNED", "banned"),
+			("QUARANTINED", "quarantined"),
+			("GATED", "gated"),
+			("GOLD_ONLY", "gold_only"),
+		] {
 			let node = json_value!({ "__typename": "UnavailableSubreddit", "forbiddenReason": reason, "name": "x" });
 			assert_eq!(about_json(&node, "x"), Err(expected.to_string()));
+			assert!(UNAVAILABLE_REASONS.contains(&expected) && Problem::of(expected).is_some());
 		}
+		let hidden =
+			|warning: Value| json_value!({ "__typename": "UnavailableSubreddit", "forbiddenReason": "UNAVAILABLE_UNVERIFIED_AGE", "interstitialWarningMessage": warning });
+		assert_eq!(about_json(&hidden(json_value!({ "markdown": "Content Advisory" })), "x"), Err("gated".to_string()));
+		assert_eq!(about_json(&hidden(Value::Null), "x"), Err("unavailable_unverified_age".to_string()));
+		assert_eq!(about_json(&Value::Null, "x"), Err("not_found".to_string()));
+		assert!(UNAVAILABLE_REASONS.contains(&"not_found") && Problem::of("not_found").is_some());
 		let node = json_value!({ "__typename": "UnavailableSubreddit", "name": "x" });
 		assert_eq!(about_json(&node, "x"), Err("r/x is unavailable".to_string()));
 		assert!(about_json(&fixture("subreddit_info.json")["data"]["subredditInfoByName"], "rust").is_ok());

@@ -1,9 +1,10 @@
 #![allow(clippy::cmp_owned)]
 
 use crate::body::Body;
+use crate::errors::Problem;
 use crate::utils::{
-	build_rss_items, catch_random, clean_url, enable_rss, error, filter_posts, format_num, format_url, get_filters, info, nsfw_landing, param, redirect, rewrite_urls,
-	rss_page_link, rss_page_path, rss_response, setting, should_be_nsfw_gated, template, val, Link, Post, Preferences, Subreddit, Widget, NSFW_NEEDS_SESSION, RSS_LISTING_SORTS,
+	build_rss_items, catch_random, clean_url, enable_rss, error, filter_posts, format_num, format_url, get_filters, info, nsfw_landing, param, problem_error, redirect,
+	rewrite_urls, rss_page_link, rss_page_path, rss_response, setting, should_be_nsfw_gated, template, val, Link, Post, Preferences, Subreddit, Widget, RSS_LISTING_SORTS,
 };
 use crate::{backends::json, server::RequestExt, server::ResponseExt};
 use askama::Template;
@@ -39,16 +40,6 @@ struct WikiTemplate {
 	sub: String,
 	wiki: String,
 	page: String,
-	prefs: Preferences,
-	url: String,
-}
-
-#[derive(Template)]
-#[template(path = "wall.html")]
-struct WallTemplate {
-	title: String,
-	sub: String,
-	msg: String,
 	prefs: Preferences,
 	url: String,
 }
@@ -97,7 +88,7 @@ pub async fn community(req: Request<Body>) -> Result<Response<Body>, String> {
 		}
 	}
 
-	let quarantined = can_access_quarantine(&req, &sub_name) || root;
+	let quarantined = root;
 
 	// Handle random subreddits
 	if let Ok(random) = catch_random(&sub_name, "").await {
@@ -109,9 +100,11 @@ pub async fn community(req: Request<Body>) -> Result<Response<Body>, String> {
 	}
 
 	// Request subreddit metadata
+	let mut about_error = None;
 	let sub = if !sub_name.contains('+') && sub_name != subscribed && sub_name != "popular" && sub_name != "all" {
 		// Regular subreddit, with new Reddit's sidebar fetched alongside
 		let (sub, widgets) = tokio::join!(subreddit(&sub_name, quarantined), widgets(&sub_name, quarantined));
+		about_error = sub.as_ref().err().cloned();
 		Subreddit {
 			widgets,
 			..sub.unwrap_or_default()
@@ -169,10 +162,11 @@ pub async fn community(req: Request<Body>) -> Result<Response<Body>, String> {
 			no_posts: false,
 		}))
 	} else {
+		let asked = format!("/r/{sub_name}/{sort}");
 		match Post::fetch(&path, quarantined).await {
-			Err(msg) if sub.nsfw && crate::backends::is_blocked_error(&msg) => error(req, &format!("{NSFW_NEEDS_SESSION} | /r/{sub_name}/{sort}")).await,
+			Err(msg) if sub.nsfw && crate::backends::is_blocked_error(&msg) => problem_error(req, Problem::Nsfw, Some(&sub_name), &asked).await,
 			Ok((posts, _)) if sub.nsfw && posts.is_empty() && param(&path, "after").unwrap_or_default().is_empty() => {
-				error(req, &format!("{NSFW_NEEDS_SESSION} | /r/{sub_name}/{sort}")).await
+				problem_error(req, Problem::Nsfw, Some(&sub_name), &asked).await
 			}
 			Ok((mut posts, after)) => {
 				let clean_urls = setting(&req, "clean_urls");
@@ -200,49 +194,44 @@ pub async fn community(req: Request<Body>) -> Result<Response<Body>, String> {
 					no_posts,
 				}))
 			}
-			Err(msg) => match msg.as_str() {
-				"quarantined" | "gated" => Ok(quarantine(&req, sub_name, &msg)),
-				"private" => error(req, &format!("r/{sub_name} is a private community")).await,
-				"banned" => error(req, &format!("r/{sub_name} has been banned from Reddit")).await,
-				_ => error(req, &msg).await,
+			Err(msg) => match Problem::of_feed(&msg, sub.nsfw, about_error.as_deref()) {
+				Some(found) => problem_error(req, found, Some(&sub_name), &asked).await,
+				None => error(req, &msg).await,
 			},
 		}
 	}
 }
 
-pub fn quarantine(req: &Request<Body>, sub: String, restriction: &str) -> Response<Body> {
-	let wall = WallTemplate {
-		title: format!("r/{sub} is {restriction}"),
-		msg: "Please click the button below to continue to this subreddit.".to_string(),
-		url: req.uri().to_string(),
-		sub,
-		prefs: Preferences::new(req),
+/// What keeps Redlib out of the single subreddit `sub` as a whole, if anything.
+pub async fn problem_of(sub: &str) -> Option<Problem> {
+	if sub.is_empty() || sub.contains('+') {
+		return None;
+	}
+	let about = subreddit(sub, false).await;
+	let (nsfw, about_error) = match &about {
+		Ok(about) => (about.nsfw, None),
+		Err(error) => (false, Some(error.as_str())),
 	};
-
-	Response::builder()
-		.status(403)
-		.header("content-type", "text/html")
-		.body(wall.render().unwrap_or_default().into())
-		.unwrap_or_default()
+	if let Some(found) = about_error.and_then(Problem::of) {
+		return Some(found);
+	}
+	// Same path as the subreddit's own listing, so both share one cached answer
+	let feed_error = json(format!("/r/{sub}/hot.json?&raw_json=1"), false).await.err()?;
+	Problem::of_feed(&feed_error, nsfw, about_error).filter(|found| *found != Problem::Refused)
 }
 
-pub async fn add_quarantine_exception(req: Request<Body>) -> Result<Response<Body>, String> {
-	let subreddit = req.param("sub").ok_or("Invalid URL")?;
-	let redir = param(&format!("?{}", req.uri().query().unwrap_or_default()), "redir").ok_or("Invalid URL")?;
-	let mut response = redirect(&redir);
-	response.insert_cookie(
-		Cookie::build((&format!("allow_quaran_{}", subreddit.to_lowercase()), "true"))
-			.path("/")
-			.http_only(true)
-			.expires(cookie::Expiration::Session)
-			.into(),
-	);
-	Ok(response)
-}
-
-pub fn can_access_quarantine(req: &Request<Body>, sub: &str) -> bool {
-	// Determine if the subreddit can be accessed
-	setting(req, &format!("allow_quaran_{}", sub.to_lowercase())).parse().unwrap_or_default()
+/// The error message for a failed request inside a subreddit (a post, search,
+/// wiki page): the subreddit's own message when Redlib can't open that either.
+pub async fn error_in(req: Request<Body>, msg: &str) -> Result<Response<Body>, String> {
+	let (text, path) = msg.split_once(" | ").unwrap_or((msg, ""));
+	let sub = req.param("sub").unwrap_or_default();
+	let vague = matches!(Problem::of(text), None | Some(Problem::Refused | Problem::SessionRequired));
+	if vague {
+		if let Some(found) = problem_of(&sub).await {
+			return problem_error(req, found, Some(&sub), path).await;
+		}
+	}
+	error(req, msg).await
 }
 
 // Join items in chunks of 4000 bytes in length for cookies
@@ -483,7 +472,6 @@ fn wiki_html(response: &serde_json::Value, page: &str) -> String {
 
 pub async fn wiki(req: Request<Body>) -> Result<Response<Body>, String> {
 	let sub = req.param("sub").unwrap_or_else(|| "reddit.com".to_string());
-	let quarantined = can_access_quarantine(&req, &sub);
 	// Handle random subreddits
 	if let Ok(random) = catch_random(&sub, "/wiki").await {
 		return Ok(random);
@@ -493,7 +481,7 @@ pub async fn wiki(req: Request<Body>) -> Result<Response<Body>, String> {
 	let path: String = format!("/r/{sub}/wiki/{page}.json?raw_json=1");
 	let url = req.uri().to_string();
 
-	match json(path, quarantined).await {
+	match json(path, false).await {
 		Ok(response) => Ok(template(&WikiTemplate {
 			wiki: wiki_html(&response, &page),
 			sub,
@@ -501,19 +489,12 @@ pub async fn wiki(req: Request<Body>) -> Result<Response<Body>, String> {
 			prefs: Preferences::new(&req),
 			url,
 		})),
-		Err(msg) => {
-			if msg == "quarantined" || msg == "gated" {
-				Ok(quarantine(&req, sub, &msg))
-			} else {
-				error(req, &msg).await
-			}
-		}
+		Err(msg) => error_in(req, &msg).await,
 	}
 }
 
 pub async fn sidebar(req: Request<Body>) -> Result<Response<Body>, String> {
 	let sub = req.param("sub").unwrap_or_else(|| "reddit.com".to_string());
-	let quarantined = can_access_quarantine(&req, &sub);
 
 	// Handle random subreddits
 	if let Ok(random) = catch_random(&sub, "/about/sidebar").await {
@@ -525,7 +506,7 @@ pub async fn sidebar(req: Request<Body>) -> Result<Response<Body>, String> {
 	let url = req.uri().to_string();
 
 	// Send a request to the url
-	match json(path, quarantined).await {
+	match json(path, false).await {
 		// If success, receive JSON in response
 		Ok(response) => Ok(template(&WikiTemplate {
 			wiki: rewrite_urls(&val(&response, "description_html")),
@@ -539,13 +520,7 @@ pub async fn sidebar(req: Request<Body>) -> Result<Response<Body>, String> {
 			prefs: Preferences::new(&req),
 			url,
 		})),
-		Err(msg) => {
-			if msg == "quarantined" || msg == "gated" {
-				Ok(quarantine(&req, sub, &msg))
-			} else {
-				error(req, &msg).await
-			}
-		}
+		Err(msg) => error_in(req, &msg).await,
 	}
 }
 
@@ -774,7 +749,10 @@ pub async fn rss(req: Request<Body>) -> Result<Response<Body>, String> {
 			..Subreddit::default()
 		}
 	} else {
-		subreddit(&sub, false).await?
+		match subreddit(&sub, false).await {
+			Ok(subreddit) => subreddit,
+			Err(msg) => return error_in(req, &msg).await,
+		}
 	};
 	if subreddit.nsfw && crate::utils::sfw_only() {
 		return error(req, "NSFW content is disabled on this instance.").await;
@@ -785,7 +763,12 @@ pub async fn rss(req: Request<Body>) -> Result<Response<Body>, String> {
 		params.push_str(&format!("&geo_filter={}", Preferences::new(&req).geo_filter));
 	}
 	let path = format!("/r/{}/{sort}.json?{}{params}", sub.replace('+', "%2B"), req.uri().query().unwrap_or_default());
-	let (posts, _) = Post::fetch(&path, false).await?;
+	let posts = match Post::fetch(&path, false).await {
+		// Reddit answers a logged-out request for an NSFW subreddit with an empty listing
+		Ok((posts, _)) if subreddit.nsfw && posts.is_empty() => return problem_error(req, Problem::Nsfw, Some(&sub), &format!("/r/{sub}/{sort}")).await,
+		Ok((posts, _)) => posts,
+		Err(msg) => return error_in(req, &msg).await,
+	};
 
 	let title = match sort.as_str() {
 		"comments" => format!("Comments in {}", subreddit.title),

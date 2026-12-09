@@ -2,8 +2,8 @@
 
 use crate::backends::json;
 use crate::server::RequestExt;
-use crate::subreddit::{can_access_quarantine, quarantine};
-use crate::utils::{error, filter_posts, get_filters, nsfw_landing, parse_post, template, Post, Preferences};
+use crate::subreddit::error_in;
+use crate::utils::{filter_posts, get_filters, nsfw_landing, parse_post, template, Post, Preferences};
 
 use crate::body::Body;
 use askama::Template;
@@ -55,15 +55,13 @@ struct DuplicatesTemplate {
 /// REST endpoint for enumerating post duplicates.
 pub async fn item(req: Request<Body>) -> Result<Response<Body>, String> {
 	let path: String = format!("{}.json?{}&raw_json=1", req.uri().path(), req.uri().query().unwrap_or_default());
-	let sub = req.param("sub").unwrap_or_default();
-	let quarantined = can_access_quarantine(&req, &sub);
 
 	// Log the request in debugging mode
 	#[cfg(debug_assertions)]
 	req.param("id").unwrap_or_default();
 
 	// Send the GET, and await JSON.
-	match json(path, quarantined).await {
+	match json(path, false).await {
 		// Process response JSON.
 		Ok(response) => {
 			let post = parse_post(&response[0]["data"]["children"][0]).await;
@@ -190,7 +188,7 @@ pub async fn item(req: Request<Body>) -> Result<Response<Body>, String> {
 						Err(msg) => {
 							// Abort entirely if we couldn't get the previous
 							// batch.
-							return error(req, &msg).await;
+							return error_in(req, &msg).await;
 						}
 					}
 				} else {
@@ -210,14 +208,7 @@ pub async fn item(req: Request<Body>) -> Result<Response<Body>, String> {
 		}
 
 		// Process error.
-		Err(msg) => {
-			if msg == "quarantined" || msg == "gated" {
-				let sub = req.param("sub").unwrap_or_default();
-				Ok(quarantine(&req, sub, &msg))
-			} else {
-				error(req, &msg).await
-			}
-		}
+		Err(msg) => error_in(req, &msg).await,
 	}
 }
 

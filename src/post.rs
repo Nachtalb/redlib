@@ -4,7 +4,7 @@ use crate::body::Body;
 use crate::config::get_setting;
 use crate::reddit_health::{self, Outcome};
 use crate::server::RequestExt;
-use crate::subreddit::{can_access_quarantine, quarantine};
+use crate::subreddit::error_in;
 use crate::utils::{
 	body_html, build_rss_comment_item, build_rss_item, clean_url, enable_rss, error, format_num, get_filters, nsfw_landing, param, parse_post, rewrite_emotes, rss_page_link,
 	rss_response, setting, sfw_only, template, time, val, Author, Awards, Comment, Flair, FlairPart, Post, Preferences,
@@ -37,8 +37,6 @@ static COMMENT_SEARCH_CAPTURE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\
 pub async fn item(req: Request<Body>) -> Result<Response<Body>, String> {
 	// Build Reddit API path
 	let mut params = req.uri().query().unwrap_or_default().to_string();
-	let sub = req.param("sub").unwrap_or_default();
-	let quarantined = can_access_quarantine(&req, &sub);
 	let url = req.uri().to_string();
 
 	// Set sort to sort query parameter
@@ -76,20 +74,16 @@ pub async fn item(req: Request<Body>) -> Result<Response<Body>, String> {
 
 	// Send a request to the url, receive JSON in response
 	let path: String = format!("{}.json?{}&raw_json=1", req.uri().path().trim_end_matches("/"), params);
-	let mut response = match backends::fetch(path, quarantined).await {
+	let mut response = match backends::fetch(path, false).await {
 		Ok((response, backend)) => {
 			reddit_health::record(if backend == "scraped" { Outcome::Scraped } else { Outcome::Ok });
 			response
-		}
-		Err(msg) if msg == "quarantined" || msg == "gated" => {
-			let sub = req.param("sub").unwrap_or_default();
-			return Ok(quarantine(&req, sub, &msg));
 		}
 		Err(msg) => {
 			if is_blocked_error(&msg) {
 				reddit_health::record(Outcome::Blocked);
 			}
-			return error(req, &msg).await;
+			return error_in(req, &msg).await;
 		}
 	};
 
