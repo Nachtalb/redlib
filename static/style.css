@@ -2374,6 +2374,10 @@ th {
     max-width: 700px;
     margin: 40px auto;
 }
+/* Posts need room for paging below them, a lone error message does not */
+main:has(> #error) {
+    padding-bottom: 10px;
+}
 #error h1 {
     margin-bottom: 10px;
 }

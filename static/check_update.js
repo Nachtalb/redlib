@@ -12,7 +12,13 @@ async function checkInstanceUpdateStatus() {
         const commitIndex = commitHashes.indexOf(document.getElementById("git_commit").dataset.value);
         if (commitIndex === 0) return;
 
-        const behind = commitIndex > 0 ? `${commitIndex}` : `at least ${commitHashes.length}`;
+        // A commit that isn't on main (a local or branch build) is behind by the main commits newer than it.
+        const time = Number(document.getElementById("git_commit").dataset.time) * 1000;
+        const newer = Array.from(entries).filter((entry) => Date.parse(entry.getElementsByTagName("updated")[0].textContent) > time).length;
+        const count = commitIndex > 0 ? commitIndex : time ? newer : commitHashes.length;
+        if (count === 0) return;
+
+        const behind = count < commitHashes.length ? `${count}` : `at least ${count}`;
         const bar = document.getElementById("update-status");
         bar.innerText = `⚠️ This instance is ${behind} commits behind. Confirm on an up-to-date instance before reporting.`;
         // Second footer row, directly above the normal one.
