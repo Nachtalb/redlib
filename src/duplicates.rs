@@ -1,7 +1,6 @@
 //! Handler for post duplicates.
 
 use crate::backends::json;
-use crate::server::RequestExt;
 use crate::subreddit::error_in;
 use crate::utils::{filter_posts, get_filters, nsfw_landing, parse_post, template, Post, Preferences};
 
@@ -55,10 +54,6 @@ struct DuplicatesTemplate {
 /// REST endpoint for enumerating post duplicates.
 pub async fn item(req: Request<Body>) -> Result<Response<Body>, String> {
 	let path: String = format!("{}.json?{}&raw_json=1", req.uri().path(), req.uri().query().unwrap_or_default());
-
-	// Log the request in debugging mode
-	#[cfg(debug_assertions)]
-	req.param("id").unwrap_or_default();
 
 	// Send the GET, and await JSON.
 	match json(path, false).await {
