@@ -450,9 +450,14 @@ async fn subreddit_feed(variables: &Value) -> Result<Value, String> {
 }
 
 /// Whether Reddit hides a subreddit from logged-out clients that it shows
-/// accounts: NSFW, gated and quarantined ones. Feeds give no reason.
+/// some accounts: NSFW, gated and quarantined ones, private ones to members,
+/// Premium-only ones to Premium accounts. Feeds give no reason.
 fn hidden(node: &Value) -> bool {
-	node["__typename"] == "UnavailableSubreddit" && matches!(node["forbiddenReason"].as_str(), None | Some("UNAVAILABLE_UNVERIFIED_AGE" | "GATED" | "QUARANTINED"))
+	node["__typename"] == "UnavailableSubreddit"
+		&& matches!(
+			node["forbiddenReason"].as_str(),
+			None | Some("UNAVAILABLE_UNVERIFIED_AGE" | "GATED" | "QUARANTINED" | "PRIVATE" | "GOLD_ONLY")
+		)
 }
 
 async fn posts_by_ids(ids: Vec<&str>, token: Option<&str>) -> Result<Value, String> {
@@ -1878,7 +1883,9 @@ mod tests {
 		));
 		assert!(hidden(&json_value!({ "__typename": "UnavailableSubreddit", "forbiddenReason": "GATED" })));
 		assert!(hidden(&json_value!({ "__typename": "UnavailableSubreddit", "forbiddenReason": "QUARANTINED" })));
-		assert!(!hidden(&json_value!({ "__typename": "UnavailableSubreddit", "forbiddenReason": "PRIVATE" })));
+		assert!(hidden(&json_value!({ "__typename": "UnavailableSubreddit", "forbiddenReason": "PRIVATE" })));
+		assert!(hidden(&json_value!({ "__typename": "UnavailableSubreddit", "forbiddenReason": "GOLD_ONLY" })));
+		assert!(!hidden(&json_value!({ "__typename": "UnavailableSubreddit", "forbiddenReason": "BANNED" })));
 		assert!(!hidden(&json_value!({ "__typename": "Subreddit", "name": "rust" })));
 		assert!(!hidden(&Value::Null));
 	}
