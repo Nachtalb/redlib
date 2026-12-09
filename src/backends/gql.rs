@@ -10,6 +10,7 @@ use crate::client::{CLIENT, OAUTH_CLIENT};
 use crate::oauth::force_refresh_token;
 use crate::utils::{enable_gql, format_url, is_safe_link, opt_in_gated, opt_in_quarantined, param};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+use cached::proc_macro::cached;
 use chrono::DateTime;
 use log::{debug, info, warn};
 use regex::{Captures, Regex};
@@ -863,7 +864,8 @@ fn search_variables(path: &str, text: String, pane: &str) -> Value {
 /// subreddits or users.
 async fn search(path: &str, sub: Option<&str>, pane: &str) -> Result<Value, String> {
 	let mut text = param(path, "q").unwrap_or_default();
-	if let Some(sub) = sub.filter(|_| param(path, "restrict_sr").is_some_and(|r| !r.is_empty())) {
+	let in_sub = sub.filter(|_| param(path, "restrict_sr").is_some_and(|r| !r.is_empty()));
+	if let Some(sub) = in_sub {
 		text = format!("{text} subreddit:{sub}");
 	}
 	// The media tab always searches all media types; a single type is a post search
@@ -874,22 +876,41 @@ async fn search(path: &str, sub: Option<&str>, pane: &str) -> Result<Value, Stri
 	};
 	let variables = search_variables(path, text, pane);
 	// Logged out, Reddit leaves NSFW results out even with safe search off
-	let token = if param(path, "include_over_18").is_some() {
-		super::cookied_json::next_token().await.map(|(_, token)| token)
+	let session = if param(path, "include_over_18").is_some() {
+		super::cookied_json::next_token().await
 	} else {
 		None
 	};
-	let as_session = match &token {
-		Some(token) => query_as("DynamicSearch", DYNAMIC_SEARCH_HASH, &variables, Some(token))
+	let as_session = match &session {
+		Some((_, token)) => query_as("DynamicSearch", DYNAMIC_SEARCH_HASH, &variables, Some(token))
 			.await
 			.inspect_err(|e| warn!("DynamicSearch failed with a session, searching logged out: {e}"))
 			.ok(),
 		None => None,
 	};
-	let response = match as_session {
+	let mut response = match as_session {
 		Some(response) => response,
 		None => query("DynamicSearch", DYNAMIC_SEARCH_HASH, &variables).await?,
 	};
+	// A hidden subreddit's search is empty logged out, a quarantined one's until the account opted in
+	let empty = param(path, "after").is_none_or(|after| after.is_empty())
+		&& search_listing(&response).is_some_and(|listing| listing["data"]["children"].as_array().is_some_and(Vec::is_empty));
+	if let Some(sub) = in_sub.filter(|sub| empty && opt_in_quarantined() && !sub.contains('+') && !sub.contains("%2B")) {
+		if hidden_sub(sub.to_string()).await == Ok(true) {
+			let asked = session.is_some();
+			let session = match session {
+				Some(session) => Some(session),
+				None => super::cookied_json::next_token().await,
+			};
+			if let Some((label, token)) = session {
+				if opt_in_if_quarantined(sub, &label, &token).await || !asked {
+					if let Ok(retried) = query_as("DynamicSearch", DYNAMIC_SEARCH_HASH, &variables, Some(&token)).await {
+						response = retried;
+					}
+				}
+			}
+		}
+	}
 	let mut listing = search_listing(&response).ok_or_else(|| format!("DynamicSearch returned no results: {}", response["errors"]))?;
 	if let Some(children) = listing["data"]["children"].as_array_mut() {
 		if param(path, "include_over_18").is_none() {
@@ -900,6 +921,13 @@ async fn search(path: &str, sub: Option<&str>, pane: &str) -> Result<Value, Stri
 		}
 	}
 	Ok(listing)
+}
+
+/// Whether Reddit hides `sub` from logged-out clients, asked logged out.
+#[cached(max_size = 1000, ttl_secs = 600)]
+async fn hidden_sub(sub: String) -> Result<bool, String> {
+	let response = query("SubredditInfoByName", SUBREDDIT_INFO_HASH, &about_variables(&sub, false)).await?;
+	Ok(hidden(&response["data"]["subredditInfoByName"]))
 }
 
 /// The results of a `DynamicSearch` response as a JSON API listing.
