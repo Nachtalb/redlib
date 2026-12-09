@@ -165,7 +165,7 @@ pub async fn community(req: Request<Body>) -> Result<Response<Body>, String> {
 		let asked = format!("/r/{sub_name}/{sort}");
 		match Post::fetch(&path, quarantined).await {
 			Err(msg) if sub.nsfw && crate::backends::is_blocked_error(&msg) => problem_error(req, Problem::Nsfw, Some(&sub_name), &asked).await,
-			Ok((posts, _)) if sub.nsfw && posts.is_empty() && param(&path, "after").unwrap_or_default().is_empty() => {
+			Ok((posts, _)) if hidden_empty_listing(sub.nsfw, posts.is_empty(), &path, !crate::client::session_cookies().is_empty()) => {
 				problem_error(req, Problem::Nsfw, Some(&sub_name), &asked).await
 			}
 			Ok((mut posts, after)) => {
@@ -200,6 +200,11 @@ pub async fn community(req: Request<Body>) -> Result<Response<Body>, String> {
 			},
 		}
 	}
+}
+
+/// An empty first page of an NSFW listing is Reddit hiding it only when no session is configured.
+fn hidden_empty_listing(nsfw: bool, empty: bool, path: &str, has_session: bool) -> bool {
+	nsfw && empty && param(path, "after").unwrap_or_default().is_empty() && !has_session
 }
 
 /// What keeps Redlib out of the single subreddit `sub` as a whole, if anything.
@@ -765,7 +770,9 @@ pub async fn rss(req: Request<Body>) -> Result<Response<Body>, String> {
 	let path = format!("/r/{}/{sort}.json?{}{params}", sub.replace('+', "%2B"), req.uri().query().unwrap_or_default());
 	let posts = match Post::fetch(&path, false).await {
 		// Reddit answers a logged-out request for an NSFW subreddit with an empty listing
-		Ok((posts, _)) if subreddit.nsfw && posts.is_empty() => return problem_error(req, Problem::Nsfw, Some(&sub), &format!("/r/{sub}/{sort}")).await,
+		Ok((posts, _)) if hidden_empty_listing(subreddit.nsfw, posts.is_empty(), &path, !crate::client::session_cookies().is_empty()) => {
+			return problem_error(req, Problem::Nsfw, Some(&sub), &format!("/r/{sub}/{sort}")).await
+		}
 		Ok((posts, _)) => posts,
 		Err(msg) => return error_in(req, &msg).await,
 	};
@@ -812,6 +819,15 @@ mod tests {
 		for sort in ["hot", "new", "top", "rising", "controversial", "best", "comments"] {
 			assert!(is_listing_sort(sort), "{sort}");
 		}
+	}
+
+	#[test]
+	fn test_empty_listing_is_hidden_only_for_a_first_page_without_session() {
+		assert!(hidden_empty_listing(true, true, "/r/x/top.json?t=hour", false));
+		assert!(!hidden_empty_listing(true, true, "/r/x/top.json?t=hour", true));
+		assert!(!hidden_empty_listing(false, true, "/r/x/top.json?t=hour", false));
+		assert!(!hidden_empty_listing(true, false, "/r/x/top.json?t=hour", false));
+		assert!(!hidden_empty_listing(true, true, "/r/x/top.json?after=t3_x", false));
 	}
 
 	#[test]
