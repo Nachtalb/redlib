@@ -37,6 +37,7 @@ ENV CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=+crt-
 ENV CARGO_TARGET_MIPS64EL_UNKNOWN_LINUX_MUSLABI64_RUSTFLAGS="-C target-feature=+crt-static -C link-self-contained=no -L native=/opt/mips64el-unwind -C link-arg=-mxgot"
 # libc 0.2.190 and 0.2.191 give mips64 the generic SOL_SOCKET and SO_ERROR values, so connect and
 # bind fail. Until a release has rust-lang/libc@299afed, std and redlib both use 0.2.189.
+# cached 4.2 needs libc 0.2.191 (through parking_lot_core 0.10), so mips64 stays on 4.1.1.
 RUN if [ "$CARGO_BUILD_TARGET" = mips64el-unknown-linux-muslabi64 ]; then \
         rustup toolchain install nightly-2026-10-17 --profile minimal --component rust-src --no-self-update && rustup default nightly-2026-10-17 \
         && mkdir -p /opt/mips64el-unwind \
@@ -59,7 +60,7 @@ RUN --mount=type=cache,id=cargo-registry,target=/root/.cargo/registry \
     --mount=type=cache,id=cargo-git,target=/root/.cargo/git \
     --mount=type=cache,id=redlib-target-${TARGETARCH}${TARGETVARIANT}${FEATURES:+-$FEATURES},target=/redlib/target \
     if [ "$CARGO_BUILD_TARGET" = mips64el-unknown-linux-muslabi64 ]; then \
-        export CARGO_PROFILE_RELEASE_LTO=false && cargo update -p libc --precise 0.2.189 \
+        export CARGO_PROFILE_RELEASE_LTO=false && cargo update -p cached --precise 4.1.1 && cargo update -p libc --precise 0.2.189 \
         && set -- -Z build-std=std,panic_abort; \
     fi && \
     cargo build --release --locked --bin redlib --features "$FEATURES" "$@" && cp target/$CARGO_BUILD_TARGET/release/redlib /usr/local/bin/redlib
