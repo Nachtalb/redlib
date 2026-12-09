@@ -18,6 +18,7 @@ pub mod scraped;
 pub mod stale;
 
 use crate::config::get_setting;
+use crate::errors::Problem;
 use crate::oauth::force_refresh_token;
 use crate::utils::param;
 use cached::proc_macro::cached;
@@ -408,7 +409,7 @@ async fn check_json(json: Value, path: &str) -> Result<Value, Failure> {
 	if let Some(data) = json.get("data") {
 		if let Some(is_suspended) = data.get("is_suspended").and_then(Value::as_bool) {
 			if is_suspended {
-				return Err(Failure::Final("suspended".into()));
+				return Err(Failure::Final(Problem::UserSuspended.code().into()));
 			}
 		}
 	}
@@ -476,10 +477,10 @@ fn non_json_response_error(status: u16, parse_error: &str, path: &str) -> String
 	format!("Failed to parse page JSON data: {parse_error} | {path}")
 }
 
-const BLOCKED_ERROR_PREFIX: &str = "Reddit blocked this request (403 Forbidden)";
+const BLOCKED_ERROR_PREFIX: &str = Problem::Refused.code();
 
 fn blocked_error(path: &str) -> String {
-	format!("{BLOCKED_ERROR_PREFIX}: Reddit only serves this page to logged-in sessions. | {path}")
+	format!("{BLOCKED_ERROR_PREFIX} | {path}")
 }
 
 /// Whether `json()` failed because Reddit only serves the page to logged-in sessions.
@@ -488,7 +489,7 @@ pub fn is_blocked_error(msg: &str) -> bool {
 }
 
 /// The subreddit of an `/r/<sub>/...` API path.
-fn subreddit_of(path: &str) -> Option<&str> {
+pub(crate) fn subreddit_of(path: &str) -> Option<&str> {
 	path.strip_prefix("/r/")?.split(['/', '?', '.']).next().filter(|sub| !sub.is_empty())
 }
 
@@ -639,12 +640,12 @@ mod tests {
 		// Reddit's block page is HTML, so serde fails on it. The message the
 		// user sees must not blame JSON parsing.
 		let msg = non_json_response_error(403, "expected value at line 1 column 1", "/r/politics/comments/1x9xx9e/.json?&sort=confidence&raw_json=1");
-		assert!(msg.contains("403"), "{msg}");
 		assert!(!msg.contains("Failed to parse page JSON data"), "{msg}");
 
-		// The error page links the setting that makes the page work again.
+		// The error message links the ERRORS.md entry that names the setting to try.
 		assert!(is_blocked_error(&msg), "{msg}");
-		assert!(include_str!("../../templates/error.html").contains("REDLIB_REDDIT_COOKIE"));
+		assert_eq!(Problem::of(msg.split(" | ").next().unwrap()), Some(Problem::Refused));
+		assert!(include_str!("../../ERRORS.md").contains("REDLIB_REDDIT_COOKIE"));
 		assert!(msg.contains("/r/politics/comments/1x9xx9e/.json"), "{msg}");
 		assert_eq!(msg, blocked_error("/r/politics/comments/1x9xx9e/.json?&sort=confidence&raw_json=1"));
 	}

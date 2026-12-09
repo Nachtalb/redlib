@@ -1,9 +1,10 @@
 #![allow(clippy::cmp_owned)]
 
 use crate::body::Body;
+use crate::errors::Problem;
 use crate::utils::{
-	build_rss_items, catch_random, clean_url, enable_rss, error, filter_posts, format_num, format_url, get_filters, info, nsfw_landing, param, redirect, rewrite_urls,
-	rss_page_link, rss_page_path, rss_response, setting, should_be_nsfw_gated, template, val, Link, Post, Preferences, Subreddit, Widget, NSFW_NEEDS_SESSION, RSS_LISTING_SORTS,
+	build_rss_items, catch_random, clean_url, enable_rss, error, filter_posts, format_num, format_url, get_filters, info, nsfw_landing, param, problem_error, redirect,
+	rewrite_urls, rss_page_link, rss_page_path, rss_response, setting, should_be_nsfw_gated, template, val, Link, Post, Preferences, Subreddit, Widget, RSS_LISTING_SORTS,
 };
 use crate::{backends::json, server::RequestExt, server::ResponseExt};
 use askama::Template;
@@ -169,10 +170,11 @@ pub async fn community(req: Request<Body>) -> Result<Response<Body>, String> {
 			no_posts: false,
 		}))
 	} else {
+		let asked = format!("/r/{sub_name}/{sort}");
 		match Post::fetch(&path, quarantined).await {
-			Err(msg) if sub.nsfw && crate::backends::is_blocked_error(&msg) => error(req, &format!("{NSFW_NEEDS_SESSION} | /r/{sub_name}/{sort}")).await,
+			Err(msg) if sub.nsfw && crate::backends::is_blocked_error(&msg) => problem_error(req, Problem::Nsfw, Some(&sub_name), &asked).await,
 			Ok((posts, _)) if sub.nsfw && posts.is_empty() && param(&path, "after").unwrap_or_default().is_empty() => {
-				error(req, &format!("{NSFW_NEEDS_SESSION} | /r/{sub_name}/{sort}")).await
+				problem_error(req, Problem::Nsfw, Some(&sub_name), &asked).await
 			}
 			Ok((mut posts, after)) => {
 				let clean_urls = setting(&req, "clean_urls");
@@ -202,8 +204,6 @@ pub async fn community(req: Request<Body>) -> Result<Response<Body>, String> {
 			}
 			Err(msg) => match msg.as_str() {
 				"quarantined" | "gated" => Ok(quarantine(&req, sub_name, &msg)),
-				"private" => error(req, &format!("r/{sub_name} is a private community")).await,
-				"banned" => error(req, &format!("r/{sub_name} has been banned from Reddit")).await,
 				_ => error(req, &msg).await,
 			},
 		}

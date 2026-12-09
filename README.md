@@ -16,7 +16,7 @@ An alternative private front-end to Reddit, with its origins in [Libreddit](http
 > Run this fork's image, **`ghcr.io/nachtalb/redlib:latest`**, rather than upstream's `quay.io/redlib/redlib`.
 
 > [!WARNING]
-> If Reddit blocks your instance's requests, set a session in `REDLIB_REDDIT_COOKIE` ([setup](CONFIGURATION.md#reddit-session)).
+> If Reddit blocks your instance's requests, set a session in `REDLIB_REDDIT_COOKIE` ([setup](CONFIGURATION.md#reddit-session)). Each error message links to its entry in [ERRORS.md](ERRORS.md).
 
 ![screenshot](https://i.ibb.co/18vrdxk/redlib-rust.png)
 

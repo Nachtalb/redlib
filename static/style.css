@@ -2377,6 +2377,24 @@ th {
 #error h1 {
     margin-bottom: 10px;
 }
+/* Keeps the documentation icon on the line of the last word */
+#error h1 span {
+    white-space: nowrap;
+}
+#error .error_help {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.2em;
+    height: 1.2em;
+    border-radius: 50%;
+    background: var(--foreground);
+}
+#error .error_help svg {
+    width: 0.65em;
+    height: 0.65em;
+    stroke: var(--accent);
+}
 #error .error_detail {
     opacity: 0.85;
 }
