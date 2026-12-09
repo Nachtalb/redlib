@@ -15,7 +15,7 @@
         {% if crate::utils::sfw_only() %}
             <p>This instance of Redlib is SFW-only.</p>
         {% else %}
-            <a class="nsfw_switch" role="switch" aria-checked="false" href="/settings/update/?show_nsfw=on&redirect={{ url|urlencode }}">Show NSFW posts<span></span></a>
+            <p><a href="/settings/update/?show_nsfw=on&redirect={{ url|urlencode }}">Show NSFW posts</a></p>
         {% endif %}
     </div>
 {% endblock %}

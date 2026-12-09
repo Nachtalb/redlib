@@ -2524,41 +2524,8 @@ body.update_footer_shown {
     width: 100%;
 }
 
-#nsfw_landing .nsfw_switch {
-    display: inline-flex;
-    align-items: center;
-    gap: 10px;
-    color: var(--text);
-}
-
-/* Drawn switched off: following the link switches "Show NSFW posts" on and comes back */
-.nsfw_switch span {
-    width: 2.4em;
-    height: 1.3em;
-    padding: 2px;
-    border-radius: 1em;
-    background: var(--highlighted);
-    transition: 0.2s background;
-}
-
-.nsfw_switch span::before {
-    content: "";
-    display: block;
-    height: 100%;
-    aspect-ratio: 1;
-    border-radius: 50%;
-    background: var(--text);
-    transition: 0.2s margin;
-}
-
-.nsfw_switch:hover span,
-.nsfw_switch:focus-visible span {
-    background: var(--accent);
-}
-
-.nsfw_switch:hover span::before,
-.nsfw_switch:focus-visible span::before {
-    margin-left: calc(100% - 1.3em);
+#nsfw_landing a {
+    color: var(--accent);
 }
 
 /* Mobile */
