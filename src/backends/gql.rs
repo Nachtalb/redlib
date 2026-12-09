@@ -581,8 +581,8 @@ fn post(node: &Value) -> Option<Value> {
 
 pub(crate) const SUBREDDIT_INFO_HASH: &str = "6b9c1679e69097e1c6df364adc11183afe6e2b6545dd1c0c1cc8f7490448c3e5";
 
-/// Why Reddit won't show a subreddit, as the JSON API's `reason` names it.
-const UNAVAILABLE_REASONS: [&str; 6] = ["private", "banned", "quarantined", "gated", "gold_only", "not_found"];
+/// Why Reddit won't show a subreddit or user, as the JSON API's `reason` names it.
+const UNAVAILABLE_REASONS: [&str; 8] = ["private", "banned", "quarantined", "gated", "gold_only", "not_found", "suspended", "user_not_found"];
 
 fn about_variables(name: &str, filter_gated: bool) -> Value {
 	json_value!({ "subredditName": name, "filterGated": filter_gated, "includeDevvitData": false, "includeRecapFields": false, "includeWelcomePage": false })
@@ -973,7 +973,17 @@ const COMMENTS_BY_IDS_HASH: &str = "51ab9f2e0eb87b6dac9aac02012ba7046049e516ec55
 
 async fn user_about(name: &str) -> Result<Value, String> {
 	let response = query("UserProfileDetails", PROFILE_HASH, &json_value!({ "username": name })).await?;
-	user(&response["data"]["redditorInfoByName"]).ok_or_else(|| format!("u/{name} not found"))
+	user_json(&response["data"]["redditorInfoByName"], name)
+}
+
+/// A user's `about.json`, or why Reddit won't show the user (`suspended` or `user_not_found`).
+fn user_json(redditor: &Value, name: &str) -> Result<Value, String> {
+	match redditor["__typename"].as_str() {
+		Some("UnavailableRedditor") => Err(Problem::UserSuspended.code().into()),
+		Some("DeletedRedditor") => Err(Problem::UserNotFound.code().into()),
+		_ if redditor.is_null() => Err(Problem::UserNotFound.code().into()),
+		_ => user(redditor).ok_or_else(|| format!("u/{name} not found")),
+	}
 }
 
 /// Converts a GraphQL redditor into a user of the JSON API (`about.json`).
@@ -1760,6 +1770,15 @@ mod tests {
 
 	#[test]
 	fn test_user_fixtures() {
+		for (node, expected) in [
+			(json_value!({ "__typename": "UnavailableRedditor", "id": "t2_r3p3z" }), "suspended"),
+			(json_value!({ "__typename": "DeletedRedditor", "id": "t2_0" }), "user_not_found"),
+			(Value::Null, "user_not_found"),
+		] {
+			assert_eq!(user_json(&node, "x"), Err(expected.to_string()));
+			assert!(UNAVAILABLE_REASONS.contains(&expected) && Problem::of(expected).is_some());
+		}
+		assert!(user_json(&fixture("profile.json")["data"]["redditorInfoByName"], "spez").is_ok());
 		let about = user(&fixture("profile.json")["data"]["redditorInfoByName"]).unwrap();
 		assert_eq!(about["data"]["name"], "spez");
 		assert_eq!(about["data"]["total_karma"], 941258);
