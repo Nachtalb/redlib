@@ -162,8 +162,13 @@ pub async fn rss(req: Request<Body>) -> Result<Response<Body>, String> {
 	}
 
 	let path = format!("/user/{user_str}/{listing}.json?{}&raw_json=1", req.uri().query().unwrap_or_default());
-	let user_obj = user(&user_str).await.unwrap_or_default();
-	let (posts, _) = Post::fetch(&path, false).await?;
+	let about = user(&user_str).await;
+	let about_error = about.as_ref().err().cloned();
+	let user_obj = about.unwrap_or_default();
+	let posts = match Post::fetch(&path, false).await {
+		Ok((posts, _)) => posts,
+		Err(msg) => return listing_error(req, &user_str, about_error.as_deref(), &msg).await,
+	};
 
 	let title = match listing.as_str() {
 		"submitted" => format!("Posts by u/{user_str}"),

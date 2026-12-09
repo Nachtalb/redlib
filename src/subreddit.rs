@@ -749,7 +749,10 @@ pub async fn rss(req: Request<Body>) -> Result<Response<Body>, String> {
 			..Subreddit::default()
 		}
 	} else {
-		subreddit(&sub, false).await?
+		match subreddit(&sub, false).await {
+			Ok(subreddit) => subreddit,
+			Err(msg) => return error_in(req, &msg).await,
+		}
 	};
 	if subreddit.nsfw && crate::utils::sfw_only() {
 		return error(req, "NSFW content is disabled on this instance.").await;
@@ -760,7 +763,12 @@ pub async fn rss(req: Request<Body>) -> Result<Response<Body>, String> {
 		params.push_str(&format!("&geo_filter={}", Preferences::new(&req).geo_filter));
 	}
 	let path = format!("/r/{}/{sort}.json?{}{params}", sub.replace('+', "%2B"), req.uri().query().unwrap_or_default());
-	let (posts, _) = Post::fetch(&path, false).await?;
+	let posts = match Post::fetch(&path, false).await {
+		// Reddit answers a logged-out request for an NSFW subreddit with an empty listing
+		Ok((posts, _)) if subreddit.nsfw && posts.is_empty() => return problem_error(req, Problem::Nsfw, Some(&sub), &format!("/r/{sub}/{sort}")).await,
+		Ok((posts, _)) => posts,
+		Err(msg) => return error_in(req, &msg).await,
+	};
 
 	let title = match sort.as_str() {
 		"comments" => format!("Comments in {}", subreddit.title),
