@@ -1,10 +1,10 @@
 name: PR labels
 
 # The release notes sort pull requests by label (.github/release.yml), so each
-# one gets the label its title asks for. Runs on the base branch and never
-# checks out the pull request, so it is safe for forks.
+# one gets the label its title asks for. A pull request from a fork has a
+# read-only token, so there the check fails until someone adds the label.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, edited, labeled, unlabeled]
 
 permissions: {}
@@ -55,5 +55,8 @@ jobs:
           if [ -z "$missing" ]; then
             echo "Already labelled $label."
           else
-            gh pr edit "$NUMBER" --add-label "$missing"
+            gh pr edit "$NUMBER" --add-label "$missing" || {
+              echo "::error::Couldn't add the label '$missing'. Add it by hand."
+              exit 1
+            }
           fi
