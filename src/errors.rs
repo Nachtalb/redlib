@@ -66,7 +66,9 @@ impl Problem {
 
 	/// The problem a backend's error `text` (without its ` | path`) names.
 	pub fn of(text: &str) -> Option<Self> {
-		Self::ALL.into_iter().find(|problem| problem.code() == text)
+		// A 403 with no reason is all Reddit says about a post it won't show this account
+		let refused = text.starts_with("Reddit error 403 \"null\"").then_some(Self::Refused);
+		Self::ALL.into_iter().find(|problem| problem.code() == text).or(refused)
 	}
 
 	/// `name` is the subreddit or, for the user problems, the user.
@@ -125,6 +127,8 @@ mod tests {
 		assert_eq!(message(Problem::Banned), "r/x has been banned from Reddit");
 		assert_eq!(message(Problem::NotFound), "r/x does not exist");
 		assert_eq!(message(Problem::Refused), "Reddit refused this request");
+		assert_eq!(Problem::of("Reddit error 403 \"null\": \"Forbidden\""), Some(Problem::Refused));
+		assert_eq!(Problem::of("Reddit error 403 WIKI_DISABLED: Forbidden"), None);
 		assert_eq!(Problem::Private.message(None), "This subreddit is a private community");
 		assert_eq!(message(Problem::UserSuspended), "u/x has been suspended");
 		assert_eq!(message(Problem::UserNotFound), "u/x does not exist");
