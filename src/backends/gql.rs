@@ -95,11 +95,20 @@ async fn thread(path: &str, quarantine: bool) -> Result<Value, String> {
 	let (id, comment_id) = parse_path(path).ok_or_else(|| format!("Couldn't parse post path | {path}"))?;
 	let variables = comments_variables(&id, comment_id, path);
 
-	let (post, response) = futures_lite::future::zip(
+	let (mut post, mut response) = futures_lite::future::zip(
 		reddit_json(format!("/by_id/t3_{id}.json?raw_json=1"), quarantine),
 		query("PostComments", POST_COMMENTS_HASH, &variables),
 	)
 	.await;
+	if response.as_ref().is_ok_and(|response| response["data"]["postInfoById"].is_null()) {
+		if let Some((_, token)) = super::cookied_json::next_token().await {
+			response = query_as("PostComments", POST_COMMENTS_HASH, &variables, Some(&token)).await;
+			// `/by_id` asks as a session itself, unless another backend answered it
+			if !post.as_ref().is_ok_and(|post| post["data"]["children"].as_array().is_some_and(|posts| !posts.is_empty())) {
+				post = posts_by_ids(vec![&format!("t3_{id}")], Some(&token)).await;
+			}
+		}
+	}
 	let (comments, info) = comments(response?, &id)?;
 	let mut post = post?;
 	// PostsByIds drops posts their author deleted; PostComments still has the title
@@ -433,9 +442,19 @@ fn hidden(node: &Value) -> bool {
 
 async fn posts_by_ids(ids: Vec<&str>, token: Option<&str>) -> Result<Value, String> {
 	let variables = json_value!({ "ids": ids, "includePostContentPostHint": true, "includePostContentThumbnailEnabled": true });
-	let response = query_as("PostsByIds", POSTS_BY_IDS_HASH, &variables, token).await?;
+	let mut response = query_as("PostsByIds", POSTS_BY_IDS_HASH, &variables, token).await?;
+	if token.is_none() && withheld(&response["data"]["postsInfoByIds"]) {
+		if let Some((_, token)) = super::cookied_json::next_token().await {
+			response = query_as("PostsByIds", POSTS_BY_IDS_HASH, &variables, Some(&token)).await?;
+		}
+	}
 	let posts = response["data"]["postsInfoByIds"].as_array().ok_or("PostsByIds returned no posts")?;
 	Ok(listing(posts.iter().filter_map(post).collect()))
+}
+
+/// Whether PostsByIds left posts out: logged out, Reddit sends `null` for those of NSFW and gated subreddits.
+fn withheld(posts: &Value) -> bool {
+	posts.as_array().is_some_and(|posts| posts.iter().any(Value::is_null))
 }
 
 /// Some feeds, like popular, only send `displayName`.
@@ -1690,6 +1709,14 @@ mod tests {
 		let node = json_value!({ "__typename": "UnavailableSubreddit", "name": "x" });
 		assert_eq!(about_json(&node, "x"), Err("r/x is unavailable".to_string()));
 		assert!(about_json(&fixture("subreddit_info.json")["data"]["subredditInfoByName"], "rust").is_ok());
+	}
+
+	#[test]
+	fn test_withheld_posts() {
+		assert!(withheld(&json_value!([null, { "__typename": "SubredditPost" }])));
+		assert!(!withheld(&json_value!([{ "__typename": "SubredditPost" }])));
+		assert!(!withheld(&json_value!([])));
+		assert!(!withheld(&Value::Null));
 	}
 
 	#[test]
