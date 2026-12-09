@@ -222,7 +222,7 @@ pub async fn find(req: Request<Body>) -> Result<Response<Body>, String> {
 	// The first page of posts starts with the best matching subreddits, unless
 	// the search is restricted to this subreddit
 	if tab.name == "posts" && page.params.restrict_sr.is_empty() && after.is_empty() {
-		page.subreddits = search_subreddits(&query).await;
+		page.subreddits = search_subreddits(&query, nsfw_results).await;
 		page.subreddits.retain(|s| !filters.contains(s.name.as_str()));
 	}
 
@@ -310,8 +310,8 @@ pub async fn rss(req: Request<Body>) -> Result<Response<Body>, String> {
 }
 
 /// The three subreddits that match `q` best.
-async fn search_subreddits(q: &str) -> Vec<Subreddit> {
-	let subreddit_search_path = format!("/subreddits/search.json?q={}&limit=3&raw_json=1", encode(q));
+async fn search_subreddits(q: &str, nsfw_results: &str) -> Vec<Subreddit> {
+	let subreddit_search_path = format!("/subreddits/search.json?q={}&limit=3{nsfw_results}&raw_json=1", encode(q));
 
 	// Send a request to the url
 	json(subreddit_search_path, false).await.unwrap_or_default()["data"]["children"]

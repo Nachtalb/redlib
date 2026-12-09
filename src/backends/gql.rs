@@ -209,6 +209,11 @@ const GQL_LOW_RATE_LIMIT: f32 = 60.0;
 /// Runs a persisted query. Fields that time out upstream come back null with an
 /// error next to the data; one retry usually fills them in.
 async fn query(operation: &str, hash: &str, variables: &Value) -> Result<Value, String> {
+	query_as(operation, hash, variables, None).await
+}
+
+/// `query` as the account of the session `token`, or logged out without one.
+async fn query_as(operation: &str, hash: &str, variables: &Value, token: Option<&str>) -> Result<Value, String> {
 	let body = json_value!({
 		"operationName": operation,
 		"variables": variables,
@@ -225,7 +230,7 @@ async fn query(operation: &str, hash: &str, variables: &Value) -> Result<Value, 
 			.header("X-APOLLO-OPERATION-NAME", operation)
 			.header("X-APOLLO-OPERATION-ID", hash)
 			.header("Accept", "multipart/mixed;deferSpec=20220824, application/graphql-response+json, application/json");
-		for (key, value) in &OAUTH_CLIENT.load_full().headers_map {
+		for (key, value) in crate::client::oauth_headers(OAUTH_CLIENT.load_full().headers_map.clone(), token) {
 			// `json()` sets its own; a duplicate Content-Type fails every query
 			if !key.eq_ignore_ascii_case("content-type") {
 				builder = builder.header(key, value);
@@ -234,7 +239,8 @@ async fn query(operation: &str, hash: &str, variables: &Value) -> Result<Value, 
 		let res = builder.json(&body).send().await.map_err(|e| e.to_string())?;
 		let status = res.status();
 		let remaining = res.headers().get("x-ratelimit-remaining").and_then(|v| v.to_str().ok()?.parse::<f32>().ok());
-		if remaining.is_some_and(|left| left < GQL_LOW_RATE_LIMIT) {
+		// A session's budget is its account's, a new anonymous token doesn't refill it
+		if token.is_none() && remaining.is_some_and(|left| left < GQL_LOW_RATE_LIMIT) {
 			warn!("gql rate limit {remaining:?} is low, refreshing the token");
 			tokio::spawn(force_refresh_token());
 		}
@@ -718,7 +724,23 @@ async fn search(path: &str, sub: Option<&str>, pane: &str) -> Result<Value, Stri
 		pane
 	};
 	let variables = search_variables(path, text, pane);
-	let response = query("DynamicSearch", DYNAMIC_SEARCH_HASH, &variables).await?;
+	// Logged out, Reddit leaves NSFW results out even with safe search off
+	let token = if param(path, "include_over_18").is_some() {
+		super::cookied_json::next_token().await
+	} else {
+		None
+	};
+	let as_session = match &token {
+		Some(token) => query_as("DynamicSearch", DYNAMIC_SEARCH_HASH, &variables, Some(token))
+			.await
+			.inspect_err(|e| warn!("DynamicSearch failed with a session, searching logged out: {e}"))
+			.ok(),
+		None => None,
+	};
+	let response = match as_session {
+		Some(response) => response,
+		None => query("DynamicSearch", DYNAMIC_SEARCH_HASH, &variables).await?,
+	};
 	let mut listing = search_listing(&response).ok_or_else(|| format!("DynamicSearch returned no results: {}", response["errors"]))?;
 	if let Some(children) = listing["data"]["children"].as_array_mut() {
 		if param(path, "include_over_18").is_none() {

@@ -141,6 +141,13 @@ fn no_answer(refused: bool) -> Failure {
 	}
 }
 
+/// The API token of the session whose turn it is, for asking Reddit's app API as an account.
+pub(super) async fn next_token() -> Option<String> {
+	let sessions = awake(session_cookies(), now_secs());
+	let (label, cookie) = sessions.get(NEXT_SESSION.fetch_add(1, Ordering::Relaxed) % sessions.len().max(1))?;
+	token(cookie).await.inspect_err(|e| warn!("Couldn't get a token for session {label}: {e}")).ok()
+}
+
 async fn web_session_get(path: &str) -> Result<WreqResponse, bool> {
 	let sessions = awake(session_cookies(), now_secs());
 	let start = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
