@@ -1839,6 +1839,10 @@ pub fn set_over_18() -> bool {
 	get_setting("REDLIB_REDDIT_COOKIE_SET_OVER_18").is_none_or(|val| val != "off")
 }
 
+pub fn opt_in_gated() -> bool {
+	get_setting("REDLIB_REDDIT_COOKIE_OPT_IN_GATED").is_none_or(|val| val != "off")
+}
+
 pub fn enable_scrape_fallback() -> bool {
 	get_setting("REDLIB_ENABLE_SCRAPE_FALLBACK").is_none_or(|val| val != "off")
 }

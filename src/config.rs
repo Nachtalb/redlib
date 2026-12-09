@@ -167,6 +167,9 @@ pub struct Config {
 	#[serde(rename = "REDLIB_REDDIT_COOKIE_SET_OVER_18")]
 	pub(crate) reddit_cookie_set_over_18: Option<String>,
 
+	#[serde(rename = "REDLIB_REDDIT_COOKIE_OPT_IN_GATED")]
+	pub(crate) reddit_cookie_opt_in_gated: Option<String>,
+
 	#[serde(rename = "REDLIB_STALE_CACHE_MB")]
 	pub(crate) stale_cache_mb: Option<String>,
 
@@ -314,6 +317,7 @@ impl Config {
 			reddit_cookie: parse("REDLIB_REDDIT_COOKIE"),
 			reddit_cookie_file: parse("REDLIB_REDDIT_COOKIE_FILE"),
 			reddit_cookie_set_over_18: parse("REDLIB_REDDIT_COOKIE_SET_OVER_18"),
+			reddit_cookie_opt_in_gated: parse("REDLIB_REDDIT_COOKIE_OPT_IN_GATED"),
 			stale_cache_mb: parse("REDLIB_STALE_CACHE_MB"),
 			stale_cache_max_age: parse("REDLIB_STALE_CACHE_MAX_AGE"),
 			port: parse("REDLIB_LISTEN_PORT"),
@@ -348,9 +352,13 @@ fn normalize_case(key: &str, value: String) -> String {
 			Some((host, path)) => format!("{}/{path}", host.to_ascii_lowercase()),
 			None => value.to_ascii_lowercase(),
 		},
-		"REDLIB_SFW_ONLY" | "REDLIB_ROBOTS_DISABLE_INDEXING" | "REDLIB_IPV4_ONLY" | "REDLIB_IPV6_ONLY" | "REDLIB_HSTS" | "REDLIB_REDDIT_COOKIE_SET_OVER_18" => {
-			value.to_ascii_lowercase()
-		}
+		"REDLIB_SFW_ONLY"
+		| "REDLIB_ROBOTS_DISABLE_INDEXING"
+		| "REDLIB_IPV4_ONLY"
+		| "REDLIB_IPV6_ONLY"
+		| "REDLIB_HSTS"
+		| "REDLIB_REDDIT_COOKIE_SET_OVER_18"
+		| "REDLIB_REDDIT_COOKIE_OPT_IN_GATED" => value.to_ascii_lowercase(),
 		_ if key.starts_with("REDLIB_DEFAULT_") || key.starts_with("REDLIB_ENABLE_") || key.starts_with("REDLIB_ENDPOINTS") => value.to_ascii_lowercase(),
 		_ => value,
 	}
@@ -399,6 +407,7 @@ fn get_setting_from_config(name: &str, config: &Config) -> Option<String> {
 		"REDLIB_REDDIT_COOKIE" => config.reddit_cookie.clone(),
 		"REDLIB_REDDIT_COOKIE_FILE" => config.reddit_cookie_file.clone(),
 		"REDLIB_REDDIT_COOKIE_SET_OVER_18" => config.reddit_cookie_set_over_18.clone(),
+		"REDLIB_REDDIT_COOKIE_OPT_IN_GATED" => config.reddit_cookie_opt_in_gated.clone(),
 		"REDLIB_STALE_CACHE_MB" => config.stale_cache_mb.clone(),
 		"REDLIB_STALE_CACHE_MAX_AGE" => config.stale_cache_max_age.clone(),
 		"REDLIB_LISTEN_PORT" => config.port.clone(),
@@ -583,6 +592,7 @@ mod tests {
 	#[sealed_test(env = [
 		("REDLIB_ENABLE_RSS", "ON"),
 		("REDLIB_REDDIT_COOKIE_SET_OVER_18", "OFF"),
+		("REDLIB_REDDIT_COOKIE_OPT_IN_GATED", "Off"),
 		("REDLIB_DEFAULT_LAYOUT", "Card"),
 		("REDLIB_ENDPOINTS_LISTING", "Gql,JSON"),
 		("REDLIB_DEFAULT_GEO_FILTER", "global"),
@@ -597,6 +607,7 @@ mod tests {
 		assert!(crate::utils::enable_rss());
 		assert!(crate::utils::disable_indexing());
 		assert!(!crate::utils::set_over_18());
+		assert!(!crate::utils::opt_in_gated());
 		assert_eq!(get_setting("REDLIB_SFW_ONLY"), Some("off".into()));
 		assert_eq!(get_setting("REDLIB_DEFAULT_LAYOUT"), Some("card".into()));
 		assert_eq!(get_setting("REDLIB_ENDPOINTS_LISTING"), Some("gql,json".into()));

@@ -8,10 +8,10 @@
 use super::{json as reddit_json, Backend, Failure, Fetch, Kind};
 use crate::client::{CLIENT, OAUTH_CLIENT};
 use crate::oauth::force_refresh_token;
-use crate::utils::{enable_gql, format_url, is_safe_link, param};
+use crate::utils::{enable_gql, format_url, is_safe_link, opt_in_gated, param};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use chrono::DateTime;
-use log::{debug, warn};
+use log::{debug, info, warn};
 use regex::{Captures, Regex};
 use serde_json::{json as json_value, Value};
 use std::collections::HashMap;
@@ -576,12 +576,50 @@ async fn about(name: &str, quarantine: bool) -> Result<Value, String> {
 	if !hidden(node) {
 		return about_json(node, name);
 	}
-	let Some((_, token)) = super::cookied_json::next_token().await else {
+	let Some((label, token)) = super::cookied_json::next_token().await else {
 		return about_json(node, name);
 	};
-	variables["filterGated"] = false.into();
-	let response = query_as("SubredditInfoByName", SUBREDDIT_INFO_HASH, &variables, Some(&token)).await?;
+	variables["filterGated"] = opt_in_gated().into();
+	let mut response = query_as("SubredditInfoByName", SUBREDDIT_INFO_HASH, &variables, Some(&token)).await?;
+	if opt_in_gated() && about_json(&response["data"]["subredditInfoByName"], name).is_err_and(|reason| reason == "gated") {
+		opt_in(name, &label, &token).await;
+		variables["filterGated"] = false.into();
+		response = query_as("SubredditInfoByName", SUBREDDIT_INFO_HASH, &variables, Some(&token)).await?;
+	}
 	about_json(&response["data"]["subredditInfoByName"], name)
+}
+
+const OPT_IN_GATED_HASH: &str = "2f5d960d89de68ea1ce9fcac9cbacfd1161c78e990c8bf79668cf03555bd5678";
+
+/// Opts the account of session `label` in to the gated subreddit `sub`, like
+/// the app's "Continue" does. Reddit keeps it on the account.
+pub(super) async fn opt_in(sub: &str, label: &str, token: &str) -> bool {
+	let input = json_value!({ "subredditName": sub });
+	let result = mutation("UpdateOptInToGatedSubreddit", OPT_IN_GATED_HASH, input, "optInToGatedSubreddit", token).await;
+	opted_in(result, &format!("session {label}'s account in to the gated r/{sub}"))
+}
+
+/// The answer to a mutation: its `{ok, errors}` object under `field`.
+async fn mutation(operation: &str, hash: &str, input: Value, field: &str, token: &str) -> Result<Value, String> {
+	let response = query_as(operation, hash, &json_value!({ "input": input }), Some(token)).await?;
+	Ok(response["data"][field].clone())
+}
+
+fn opted_in(result: Result<Value, String>, what: &str) -> bool {
+	match result {
+		Ok(answer) if answer["ok"] == true => {
+			info!("Opted {what}");
+			true
+		}
+		Ok(answer) => {
+			warn!("Couldn't opt {what}: {}", answer["errors"]);
+			false
+		}
+		Err(e) => {
+			warn!("Couldn't opt {what}: {e}");
+			false
+		}
+	}
 }
 
 /// The `about.json` of a `SubredditInfoByName` node, or why Reddit won't show
