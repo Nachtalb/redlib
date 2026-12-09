@@ -1,0 +1,59 @@
+name: PR labels
+
+# The release notes sort pull requests by label (.github/release.yml), so each
+# one gets the label its title asks for. Runs on the base branch and never
+# checks out the pull request, so it is safe for forks.
+on:
+  pull_request_target:
+    types: [opened, reopened, edited, labeled, unlabeled]
+
+permissions: {}
+
+concurrency:
+  group: pr-labels-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Label by title
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          TITLE: ${{ github.event.pull_request.title }}
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ' ') }}
+        run: |
+          # type(scope)!: subject
+          if [[ ! $TITLE =~ ^([a-z]+)(\(([^\)]*)\))?(!)?:\ .+ ]]; then
+            echo "::error::The title needs a type, like 'fix(search): …' or 'feat: …'."
+            exit 1
+          fi
+          type=${BASH_REMATCH[1]} scope=${BASH_REMATCH[3]} breaking=${BASH_REMATCH[4]}
+          case "$type" in
+            feat | perf) label=enhancement ;;
+            fix) label=bug ;;
+            build | chore) [ "$scope" = deps ] && label=dependencies ;;
+            docs | ci | test | refactor | style | revert) ;;
+            *)
+              echo "::error::Unknown type '$type'. Use feat, fix, perf, build, chore, docs, ci, test, refactor, style or revert."
+              exit 1
+              ;;
+          esac
+          [ -n "$breaking" ] && label="${label:+$label,}breaking"
+          if [ -z "${label:-}" ]; then
+            echo "No label for '$type'; it goes under Other changes."
+            exit 0
+          fi
+          missing=
+          for l in ${label//,/ }; do
+            [[ " $LABELS " == *" $l "* ]] || missing="${missing:+$missing,}$l"
+          done
+          if [ -z "$missing" ]; then
+            echo "Already labelled $label."
+          else
+            gh pr edit "$NUMBER" --add-label "$missing"
+          fi
