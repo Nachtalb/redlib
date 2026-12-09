@@ -8,7 +8,7 @@
 use super::{json as reddit_json, Backend, Failure, Fetch, Kind};
 use crate::client::{CLIENT, OAUTH_CLIENT};
 use crate::oauth::force_refresh_token;
-use crate::utils::{enable_gql, format_url, is_safe_link, opt_in_gated, param};
+use crate::utils::{enable_gql, format_url, is_safe_link, opt_in_gated, opt_in_quarantined, param};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use chrono::DateTime;
 use log::{debug, info, warn};
@@ -585,11 +585,16 @@ async fn about(name: &str, quarantine: bool) -> Result<Value, String> {
 		opt_in(name, &label, &token).await;
 		variables["filterGated"] = false.into();
 		response = query_as("SubredditInfoByName", SUBREDDIT_INFO_HASH, &variables, Some(&token)).await?;
+	} else if let Some(id) = quarantined_id(&response["data"]["subredditInfoByName"]).filter(|_| opt_in_quarantined()) {
+		if opt_in_quarantine(id, name, &label, &token).await {
+			response = query_as("SubredditInfoByName", SUBREDDIT_INFO_HASH, &variables, Some(&token)).await?;
+		}
 	}
 	about_json(&response["data"]["subredditInfoByName"], name)
 }
 
 const OPT_IN_GATED_HASH: &str = "2f5d960d89de68ea1ce9fcac9cbacfd1161c78e990c8bf79668cf03555bd5678";
+const OPT_IN_QUARANTINED_HASH: &str = "48f2a98b4df9e6ebb67451c25b35be3f6bd597391a1e13984e0c68680dbdf84a";
 
 /// Opts the account of session `label` in to the gated subreddit `sub`, like
 /// the app's "Continue" does. Reddit keeps it on the account.
@@ -597,6 +602,27 @@ pub(super) async fn opt_in(sub: &str, label: &str, token: &str) -> bool {
 	let input = json_value!({ "subredditName": sub });
 	let result = mutation("UpdateOptInToGatedSubreddit", OPT_IN_GATED_HASH, input, "optInToGatedSubreddit", token).await;
 	opted_in(result, &format!("session {label}'s account in to the gated r/{sub}"))
+}
+
+/// `opt_in` for the quarantined subreddit `sub` with the ID `id`.
+async fn opt_in_quarantine(id: String, sub: &str, label: &str, token: &str) -> bool {
+	// Reddit names the state the wrong way round: `OPTED_OUT` opts in
+	let input = json_value!({ "subredditId": id, "optInState": "OPTED_OUT" });
+	let result = mutation(
+		"UpdateOptInToQuarantinedSubreddit",
+		OPT_IN_QUARANTINED_HASH,
+		input,
+		"updateSubredditQuarantineOptInState",
+		token,
+	)
+	.await;
+	opted_in(result, &format!("session {label}'s account in to the quarantined r/{sub}"))
+}
+
+/// The ID of a subreddit Reddit says is quarantined.
+fn quarantined_id(node: &Value) -> Option<String> {
+	let quarantined = node["__typename"] == "UnavailableSubreddit" && node["forbiddenReason"] == "QUARANTINED";
+	node["id"].as_str().filter(|_| quarantined).map(str::to_string)
 }
 
 /// The answer to a mutation: its `{ok, errors}` object under `field`.
@@ -1755,6 +1781,22 @@ mod tests {
 		assert!(!withheld(&json_value!([{ "__typename": "SubredditPost" }])));
 		assert!(!withheld(&json_value!([])));
 		assert!(!withheld(&Value::Null));
+	}
+
+	#[test]
+	fn test_quarantined_id() {
+		let node = json_value!({ "__typename": "UnavailableSubreddit", "forbiddenReason": "QUARANTINED", "id": "t5_2sthp" });
+		assert_eq!(quarantined_id(&node), Some("t5_2sthp".to_string()));
+		assert_eq!(
+			quarantined_id(&json_value!({ "__typename": "UnavailableSubreddit", "forbiddenReason": "QUARANTINED" })),
+			None
+		);
+		assert_eq!(
+			quarantined_id(&json_value!({ "__typename": "UnavailableSubreddit", "forbiddenReason": "GATED", "id": "t5_a" })),
+			None
+		);
+		assert_eq!(quarantined_id(&json_value!({ "__typename": "UnavailableSubreddit", "id": "t5_a" })), None);
+		assert_eq!(quarantined_id(&json_value!({ "__typename": "Subreddit", "id": "t5_a" })), None);
 	}
 
 	#[test]

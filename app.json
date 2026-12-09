@@ -89,6 +89,9 @@
     "REDLIB_REDDIT_COOKIE_OPT_IN_GATED": {
       "required": false
     },
+    "REDLIB_REDDIT_COOKIE_OPT_IN_QUARANTINED": {
+      "required": false
+    },
     "REDLIB_ENABLE_GQL": {
       "required": false
     },
