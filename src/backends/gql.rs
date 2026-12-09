@@ -65,7 +65,7 @@ pub async fn json(path: &str, quarantine: bool) -> Option<Result<Value, String>>
 	}
 	let segments: Vec<&str> = route.trim_end_matches(".json").split('/').filter(|s| !s.is_empty()).collect();
 	Some(match segments.as_slice() {
-		["by_id", ids] => posts_by_ids(ids.split(',').collect()).await,
+		["by_id", ids] => posts_by_ids(ids.split(',').collect(), None).await,
 		["r", sub, "about"] => about(sub, quarantine).await,
 		["r", sub, "wiki", page @ ..] => wiki(sub, &page.join("/")).await,
 		["search"] => search(path, None, search_pane(path)).await,
@@ -93,9 +93,14 @@ pub async fn json(path: &str, quarantine: bool) -> Option<Result<Value, String>>
 /// parameters and single comment threads.
 async fn thread(path: &str, quarantine: bool) -> Result<Value, String> {
 	let (id, comment_id) = parse_path(path).ok_or_else(|| format!("Couldn't parse post path | {path}"))?;
+	let variables = comments_variables(&id, comment_id, path);
 
-	let (post, comments) = futures_lite::future::zip(reddit_json(format!("/by_id/t3_{id}.json?raw_json=1"), quarantine), comments(&id, comment_id, path)).await;
-	let (comments, info) = comments?;
+	let (post, response) = futures_lite::future::zip(
+		reddit_json(format!("/by_id/t3_{id}.json?raw_json=1"), quarantine),
+		query("PostComments", POST_COMMENTS_HASH, &variables),
+	)
+	.await;
+	let (comments, info) = comments(response?, &id)?;
 	let mut post = post?;
 	// PostsByIds drops posts their author deleted; PostComments still has the title
 	if post["data"]["children"].as_array().is_some_and(Vec::is_empty) {
@@ -151,8 +156,8 @@ fn url_attr(value: Option<&str>) -> String {
 	htmlescape::encode_minimal(&format_url(value))
 }
 
-/// The comments of a post, and the post as PostComments sees it (without its comments).
-async fn comments(id: &str, comment_id: Option<String>, path: &str) -> Result<(Vec<Value>, Value), String> {
+/// The variables of the PostComments query for `path`.
+fn comments_variables(id: &str, comment_id: Option<String>, path: &str) -> Value {
 	let sort = param(path, "sort").filter(|s| !s.is_empty()).unwrap_or_else(|| "confidence".to_string());
 	let mut variables = json_value!({
 		"id": format!("t3_{id}"),
@@ -168,8 +173,11 @@ async fn comments(id: &str, comment_id: Option<String>, path: &str) -> Result<(V
 	if let Some(cursor) = param(path, "more_cursor").filter(|_| param(path, "more_query").as_deref() == Some(MORE_QUERY)) {
 		variables["after"] = cursor.into();
 	}
+	variables
+}
 
-	let mut response = query("PostComments", POST_COMMENTS_HASH, &variables).await?;
+/// The comments of a PostComments `response`, and the post as PostComments sees it (without its comments).
+fn comments(mut response: Value, id: &str) -> Result<(Vec<Value>, Value), String> {
 	let comments = comment_tree(&response, id)?;
 	let mut info = response["data"]["postInfoById"].take();
 	if let Some(info) = info.as_object_mut() {
@@ -399,14 +407,17 @@ fn after(connection: &Value) -> Option<String> {
 }
 
 async fn feed(operation: &str, hash: &str, variables: Value, connection: &str) -> Result<Value, String> {
-	let response = query(operation, hash, &variables).await?;
+	feed_listing(&query(operation, hash, &variables).await?, operation, connection)
+}
+
+fn feed_listing(response: &Value, operation: &str, connection: &str) -> Result<Value, String> {
 	let connection = response["data"].pointer(connection).ok_or_else(|| format!("{operation} returned no posts"))?;
 	Ok(post_listing(connection))
 }
 
-async fn posts_by_ids(ids: Vec<&str>) -> Result<Value, String> {
+async fn posts_by_ids(ids: Vec<&str>, token: Option<&str>) -> Result<Value, String> {
 	let variables = json_value!({ "ids": ids, "includePostContentPostHint": true, "includePostContentThumbnailEnabled": true });
-	let response = query("PostsByIds", POSTS_BY_IDS_HASH, &variables).await?;
+	let response = query_as("PostsByIds", POSTS_BY_IDS_HASH, &variables, token).await?;
 	let posts = response["data"]["postsInfoByIds"].as_array().ok_or("PostsByIds returned no posts")?;
 	Ok(listing(posts.iter().filter_map(post).collect()))
 }
@@ -726,7 +737,7 @@ async fn search(path: &str, sub: Option<&str>, pane: &str) -> Result<Value, Stri
 	let variables = search_variables(path, text, pane);
 	// Logged out, Reddit leaves NSFW results out even with safe search off
 	let token = if param(path, "include_over_18").is_some() {
-		super::cookied_json::next_token().await
+		super::cookied_json::next_token().await.map(|(_, token)| token)
 	} else {
 		None
 	};
