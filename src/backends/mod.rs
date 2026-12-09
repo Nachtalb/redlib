@@ -376,8 +376,8 @@ async fn fetch_fresh(path: String, quarantine: bool) -> Result<(Value, &'static 
 				continue;
 			}
 			Err(Failure::Final(msg)) if quarantine && backend.logged_in() && (msg == "quarantined" || msg == "gated") => msg,
-			// A session gets a gated or quarantined subreddit without the visitor clicking through a warning
-			Err(Failure::Final(msg)) if (msg == "gated" || msg == "quarantined") && !crate::client::session_cookies().is_empty() => msg,
+			// A session may get what Reddit refuses logged out: its account can opt in, be a member or have Premium
+			Err(Failure::Final(msg)) if ["gated", "quarantined", "private", "gold_only"].contains(&msg.as_str()) && !crate::client::session_cookies().is_empty() => msg,
 			// Another backend may still get it with a session
 			Err(Failure::Final(msg)) if msg == Problem::SessionRequired.code() && !crate::client::session_cookies().is_empty() => {
 				needs_session = true;
