@@ -50,11 +50,15 @@ Host: try setting or renewing `REDLIB_REDDIT_COOKIE`. Redlib opts the session's 
 
 Only members approved by the subreddit's moderators can see it. No instance can open it, unless its session's account is a member.
 
+Host: set `REDLIB_REDDIT_COOKIE` to the session of an account the moderators approved. Redlib takes turns between its sessions, so every session's account needs to be a member.
+
 ## Premium only
 
 > r/x is only available to Reddit Premium members
 
 Reddit shows this subreddit (for example r/lounge) only to accounts with Reddit Premium. A session helps only if its account has Premium.
+
+Host: set `REDLIB_REDDIT_COOKIE` to the session of an account with Reddit Premium. Redlib takes turns between its sessions, so every session's account needs Premium.
 
 ## Banned
 
@@ -62,11 +66,15 @@ Reddit shows this subreddit (for example r/lounge) only to accounts with Reddit 
 
 Reddit removed this subreddit for breaking its rules. No instance can open it.
 
+Host: nothing to fix. No account can open a banned subreddit.
+
 ## Not found
 
 > r/x does not exist
 
 Reddit knows no subreddit with this name. Check the spelling.
+
+Host: nothing to fix.
 
 ## User suspended
 
@@ -74,11 +82,15 @@ Reddit knows no subreddit with this name. Check the spelling.
 
 Reddit suspended this account for breaking its rules and hides its profile, posts and comments. No instance can open it.
 
+Host: nothing to fix. No account can open a suspended profile.
+
 ## User not found
 
 > u/x does not exist
 
 Reddit knows no account with this name. Check the spelling. Reddit gives the same answer for an account that was deleted.
+
+Host: nothing to fix.
 
 ## Request refused
 
