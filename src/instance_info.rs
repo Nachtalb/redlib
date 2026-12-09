@@ -138,6 +138,7 @@ impl InstanceInfo {
 				["GIPHY enabled", &effective(&self.config.enable_giphy, "on")],
 				["Scrape fallback enabled", &effective(&self.config.enable_scrape_fallback, "on")],
 				["GraphQL fallback enabled", &effective(&self.config.enable_gql, "on")],
+				["Set sessions to 18+", &effective(&self.config.reddit_cookie_set_over_18, "on")],
 				["Scrape comment prefetch", &effective(&self.config.scrape_comment_prefetch, "0")],
 				["Full URL", &effective(&self.config.full_url, "none")],
 				["Remove default feeds", &effective(&self.config.default_remove_default_feeds, "off")],

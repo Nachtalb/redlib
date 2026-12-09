@@ -69,6 +69,7 @@ Assign a default value for each instance-specific setting by passing environment
 | `SCRAPE_COMMENT_PREFETCH` | Integer         | `0`                                    | Extra requests a scraped post page makes to load more comments up front. See [Scrape fallback](#scrape-fallback). |
 | `REDDIT_COOKIE`           | String          | (empty)                                | Logged-in `reddit_session` cookies, `|`-separated, for the `cookied-json` backend. Use throwaway accounts. See [Reddit session](#reddit-session). |
 | `REDDIT_COOKIE_FILE`      | String          | (empty)                                | File with more sessions, one per line, reread while running. See [Reddit session](#reddit-session). |
+| `REDDIT_COOKIE_SET_OVER_18` | `["on", "off"]` | `on`                                 | Switches each session's Reddit account to 18+ the first time it is used. See [Reddit session](#reddit-session). |
 | `STALE_CACHE_MB`          | Integer         | `32`                                   | RAM for the last good copy of each page, served while Reddit refuses or fails. `0` turns it off. See [Stale cache](#stale-cache). |
 | `STALE_CACHE_MAX_AGE`     | Integer         | `360`                                  | Minutes a copy stays usable for the stale cache. |
 | `LISTEN_PORT`             | Integer         | `8080`                                 | Port to listen on. `-p` and the `PORT` environment variable take precedence. |
@@ -101,6 +102,8 @@ reddit_session=...
 ```
 
 With Docker, mount the file read-only, e.g. `-v ./sessions.txt:/sessions.txt:ro` with `REDLIB_REDDIT_COOKIE_FILE=/sessions.txt`. Mount its directory instead if your editor replaces the file when saving: a single-file mount keeps showing the old one.
+
+Reddit only returns NSFW listings (r/gonewild comes back empty otherwise) to accounts marked 18+, so the first time Redlib uses a session it checks the account's preferences and, if needed, turns on "I am over eighteen" and NSFW search results. This changes a setting on the Reddit account; it costs at most two requests per session each time Redlib starts, counted against that account. Set `REDLIB_REDDIT_COOKIE_SET_OVER_18=off` to leave accounts as they are.
 
 **Use a throwaway account**, never your main one: the instance's traffic runs through it and Reddit may ban it. Keep the value secret. Pressing "Log out" on reddit.com ends the session.
 

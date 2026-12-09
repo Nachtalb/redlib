@@ -83,6 +83,9 @@
     "REDLIB_ENABLE_SCRAPE_FALLBACK": {
       "required": false
     },
+    "REDLIB_REDDIT_COOKIE_SET_OVER_18": {
+      "required": false
+    },
     "REDLIB_ENABLE_GQL": {
       "required": false
     },
