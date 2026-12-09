@@ -487,6 +487,11 @@ pub fn is_blocked_error(msg: &str) -> bool {
 	msg.starts_with(BLOCKED_ERROR_PREFIX)
 }
 
+/// The subreddit of an `/r/<sub>/...` API path.
+fn subreddit_of(path: &str) -> Option<&str> {
+	path.strip_prefix("/r/")?.split(['/', '?', '.']).next().filter(|sub| !sub.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -494,6 +499,15 @@ mod tests {
 
 	fn names(order: &[&dyn Backend]) -> Vec<&'static str> {
 		order.iter().map(|backend| backend.name()).collect()
+	}
+
+	#[test]
+	fn test_subreddit_of() {
+		assert_eq!(subreddit_of("/r/opiates/hot.json?raw_json=1"), Some("opiates"));
+		assert_eq!(subreddit_of("/r/drugs.json"), Some("drugs"));
+		assert_eq!(subreddit_of("/r/drugs/comments/abc.json?sort=top"), Some("drugs"));
+		assert_eq!(subreddit_of("/comments/abc.json"), None);
+		assert_eq!(subreddit_of("/by_id/t3_abc.json"), None);
 	}
 
 	#[test]
