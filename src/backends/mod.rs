@@ -374,8 +374,8 @@ async fn fetch_fresh(path: String, quarantine: bool) -> Result<(Value, &'static 
 				continue;
 			}
 			Err(Failure::Final(msg)) if quarantine && backend.logged_in() && (msg == "quarantined" || msg == "gated") => msg,
-			// A session gets a gated subreddit without the visitor clicking through a warning
-			Err(Failure::Final(msg)) if msg == "gated" && !crate::client::session_cookies().is_empty() => msg,
+			// A session gets a gated or quarantined subreddit without the visitor clicking through a warning
+			Err(Failure::Final(msg)) if (msg == "gated" || msg == "quarantined") && !crate::client::session_cookies().is_empty() => msg,
 			Err(Failure::Final(msg)) => return Err((msg, false)),
 			Err(Failure::Blocked) => {
 				blocked = true;
