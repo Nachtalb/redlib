@@ -14,7 +14,6 @@
                 {% endfor %}
             </ul>
         {% endif %}
-        {% if !nsfw_sub.is_empty() %}<p class="error_links"><a href="/r/{{ nsfw_sub }}">Hot</a> &middot; <a href="/r/{{ nsfw_sub }}/top">Top</a></p>{% endif %}
         {% if !reddit_url.is_empty() %}<pre class="error_url">{{ reddit_url }}</pre>{% endif %}
         <p class="error_links">
             <a href="https://www.redditstatus.com/">Reddit status</a> &middot;

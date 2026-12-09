@@ -374,6 +374,8 @@ async fn fetch_fresh(path: String, quarantine: bool) -> Result<(Value, &'static 
 				continue;
 			}
 			Err(Failure::Final(msg)) if quarantine && backend.logged_in() && (msg == "quarantined" || msg == "gated") => msg,
+			// A session gets a gated or quarantined subreddit without the visitor clicking through a warning
+			Err(Failure::Final(msg)) if (msg == "gated" || msg == "quarantined") && !crate::client::session_cookies().is_empty() => msg,
 			Err(Failure::Final(msg)) => return Err((msg, false)),
 			Err(Failure::Blocked) => {
 				blocked = true;
@@ -485,6 +487,11 @@ pub fn is_blocked_error(msg: &str) -> bool {
 	msg.starts_with(BLOCKED_ERROR_PREFIX)
 }
 
+/// The subreddit of an `/r/<sub>/...` API path.
+fn subreddit_of(path: &str) -> Option<&str> {
+	path.strip_prefix("/r/")?.split(['/', '?', '.']).next().filter(|sub| !sub.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -492,6 +499,15 @@ mod tests {
 
 	fn names(order: &[&dyn Backend]) -> Vec<&'static str> {
 		order.iter().map(|backend| backend.name()).collect()
+	}
+
+	#[test]
+	fn test_subreddit_of() {
+		assert_eq!(subreddit_of("/r/opiates/hot.json?raw_json=1"), Some("opiates"));
+		assert_eq!(subreddit_of("/r/drugs.json"), Some("drugs"));
+		assert_eq!(subreddit_of("/r/drugs/comments/abc.json?sort=top"), Some("drugs"));
+		assert_eq!(subreddit_of("/comments/abc.json"), None);
+		assert_eq!(subreddit_of("/by_id/t3_abc.json"), None);
 	}
 
 	#[test]
@@ -686,7 +702,12 @@ mod tests {
 		crate::client::block_on_shared(async {
 			// quarantine to false to specifically catch when we _don't_ catch it
 			let link = json("/r/drugs/about.json?raw_json=1".into(), false).await;
-			assert_eq!(link, Err("gated".into()));
+			// A session gets the subreddit without the visitor's click-through
+			if crate::client::session_cookies().is_empty() {
+				assert_eq!(link, Err("gated".into()));
+			} else {
+				assert!(link.is_ok(), "{link:?}");
+			}
 		});
 	}
 }

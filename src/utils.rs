@@ -581,16 +581,12 @@ pub struct ErrorTemplate {
 	pub blocked: bool,
 	/// Subreddits of a combined feed Reddit blocked, linked one by one.
 	pub subreddits: Vec<String>,
-	/// Feed to link Hot and Top of, when its New and Rising are age-gated.
-	pub nsfw_sub: String,
 	pub prefs: Preferences,
 	pub url: String,
 }
 
 pub const NSFW_NEEDS_SESSION: &str =
 	"NSFW subreddits need a logged-in Reddit session: Reddit only lists NSFW subreddits for accounts marked 18+, and returned no posts for this one.";
-
-pub const NSFW_SORT_UNAVAILABLE: &str = "New and Rising aren't available for NSFW subreddits at this time: Reddit refuses these two sorts for NSFW subreddits to Redlib, with or without a Reddit session. Hot, Top and Controversial still work.";
 
 #[derive(Template)]
 #[template(path = "info.html")]
@@ -1752,13 +1748,7 @@ pub async fn error(req: Request<Body>, msg: &str) -> Result<Response<Body>, Stri
 	// "Title: detail | /reddit/path"
 	let (text, path) = msg.split_once(" | ").unwrap_or((msg, ""));
 	let (title, detail) = text.split_once(": ").unwrap_or((text, ""));
-	let nsfw_sort = msg.starts_with(NSFW_SORT_UNAVAILABLE);
-	let blocked = !nsfw_sort && (crate::backends::is_blocked_error(msg) || msg.starts_with(NSFW_NEEDS_SESSION));
-	let nsfw_sub = if nsfw_sort {
-		path.trim_start_matches("/r/").split(['/', '?', '.']).next().unwrap_or_default().replace("%2B", "+")
-	} else {
-		String::new()
-	};
+	let blocked = crate::backends::is_blocked_error(msg) || msg.starts_with(NSFW_NEEDS_SESSION);
 	let subreddits = if blocked { combined_feed_subreddits(path) } else { Vec::new() };
 	let (title, detail) = if subreddits.is_empty() {
 		(title, detail)
@@ -1778,7 +1768,6 @@ pub async fn error(req: Request<Body>, msg: &str) -> Result<Response<Body>, Stri
 		},
 		blocked,
 		subreddits,
-		nsfw_sub,
 		prefs: Preferences::new(&req),
 		url,
 	}
@@ -1848,6 +1837,14 @@ pub fn enable_giphy() -> bool {
 
 pub fn set_over_18() -> bool {
 	get_setting("REDLIB_REDDIT_COOKIE_SET_OVER_18").is_none_or(|val| val != "off")
+}
+
+pub fn opt_in_gated() -> bool {
+	get_setting("REDLIB_REDDIT_COOKIE_OPT_IN_GATED").is_none_or(|val| val != "off")
+}
+
+pub fn opt_in_quarantined() -> bool {
+	get_setting("REDLIB_REDDIT_COOKIE_OPT_IN_QUARANTINED").is_none_or(|val| val != "off")
 }
 
 pub fn enable_scrape_fallback() -> bool {
