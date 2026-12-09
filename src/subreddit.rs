@@ -44,16 +44,6 @@ struct WikiTemplate {
 	url: String,
 }
 
-#[derive(Template)]
-#[template(path = "wall.html")]
-struct WallTemplate {
-	title: String,
-	sub: String,
-	msg: String,
-	prefs: Preferences,
-	url: String,
-}
-
 /// The sort becomes part of the path requested from Reddit, so only the
 /// listings a subreddit has are passed on: its sorts and its latest comments.
 fn is_listing_sort(sort: &str) -> bool {
@@ -98,7 +88,7 @@ pub async fn community(req: Request<Body>) -> Result<Response<Body>, String> {
 		}
 	}
 
-	let quarantined = can_access_quarantine(&req, &sub_name) || root;
+	let quarantined = root;
 
 	// Handle random subreddits
 	if let Ok(random) = catch_random(&sub_name, "").await {
@@ -202,47 +192,9 @@ pub async fn community(req: Request<Body>) -> Result<Response<Body>, String> {
 					no_posts,
 				}))
 			}
-			Err(msg) => match msg.as_str() {
-				"quarantined" | "gated" => Ok(quarantine(&req, sub_name, &msg)),
-				_ => error(req, &msg).await,
-			},
+			Err(msg) => error(req, &msg).await,
 		}
 	}
-}
-
-pub fn quarantine(req: &Request<Body>, sub: String, restriction: &str) -> Response<Body> {
-	let wall = WallTemplate {
-		title: format!("r/{sub} is {restriction}"),
-		msg: "Please click the button below to continue to this subreddit.".to_string(),
-		url: req.uri().to_string(),
-		sub,
-		prefs: Preferences::new(req),
-	};
-
-	Response::builder()
-		.status(403)
-		.header("content-type", "text/html")
-		.body(wall.render().unwrap_or_default().into())
-		.unwrap_or_default()
-}
-
-pub async fn add_quarantine_exception(req: Request<Body>) -> Result<Response<Body>, String> {
-	let subreddit = req.param("sub").ok_or("Invalid URL")?;
-	let redir = param(&format!("?{}", req.uri().query().unwrap_or_default()), "redir").ok_or("Invalid URL")?;
-	let mut response = redirect(&redir);
-	response.insert_cookie(
-		Cookie::build((&format!("allow_quaran_{}", subreddit.to_lowercase()), "true"))
-			.path("/")
-			.http_only(true)
-			.expires(cookie::Expiration::Session)
-			.into(),
-	);
-	Ok(response)
-}
-
-pub fn can_access_quarantine(req: &Request<Body>, sub: &str) -> bool {
-	// Determine if the subreddit can be accessed
-	setting(req, &format!("allow_quaran_{}", sub.to_lowercase())).parse().unwrap_or_default()
 }
 
 // Join items in chunks of 4000 bytes in length for cookies
@@ -483,7 +435,6 @@ fn wiki_html(response: &serde_json::Value, page: &str) -> String {
 
 pub async fn wiki(req: Request<Body>) -> Result<Response<Body>, String> {
 	let sub = req.param("sub").unwrap_or_else(|| "reddit.com".to_string());
-	let quarantined = can_access_quarantine(&req, &sub);
 	// Handle random subreddits
 	if let Ok(random) = catch_random(&sub, "/wiki").await {
 		return Ok(random);
@@ -493,7 +444,7 @@ pub async fn wiki(req: Request<Body>) -> Result<Response<Body>, String> {
 	let path: String = format!("/r/{sub}/wiki/{page}.json?raw_json=1");
 	let url = req.uri().to_string();
 
-	match json(path, quarantined).await {
+	match json(path, false).await {
 		Ok(response) => Ok(template(&WikiTemplate {
 			wiki: wiki_html(&response, &page),
 			sub,
@@ -501,19 +452,12 @@ pub async fn wiki(req: Request<Body>) -> Result<Response<Body>, String> {
 			prefs: Preferences::new(&req),
 			url,
 		})),
-		Err(msg) => {
-			if msg == "quarantined" || msg == "gated" {
-				Ok(quarantine(&req, sub, &msg))
-			} else {
-				error(req, &msg).await
-			}
-		}
+		Err(msg) => error(req, &msg).await,
 	}
 }
 
 pub async fn sidebar(req: Request<Body>) -> Result<Response<Body>, String> {
 	let sub = req.param("sub").unwrap_or_else(|| "reddit.com".to_string());
-	let quarantined = can_access_quarantine(&req, &sub);
 
 	// Handle random subreddits
 	if let Ok(random) = catch_random(&sub, "/about/sidebar").await {
@@ -525,7 +469,7 @@ pub async fn sidebar(req: Request<Body>) -> Result<Response<Body>, String> {
 	let url = req.uri().to_string();
 
 	// Send a request to the url
-	match json(path, quarantined).await {
+	match json(path, false).await {
 		// If success, receive JSON in response
 		Ok(response) => Ok(template(&WikiTemplate {
 			wiki: rewrite_urls(&val(&response, "description_html")),
@@ -539,13 +483,7 @@ pub async fn sidebar(req: Request<Body>) -> Result<Response<Body>, String> {
 			prefs: Preferences::new(&req),
 			url,
 		})),
-		Err(msg) => {
-			if msg == "quarantined" || msg == "gated" {
-				Ok(quarantine(&req, sub, &msg))
-			} else {
-				error(req, &msg).await
-			}
-		}
+		Err(msg) => error(req, &msg).await,
 	}
 }
 
