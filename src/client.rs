@@ -648,7 +648,7 @@ pub(crate) fn reddit_get_as(path: String, token: String) -> Boxed<Result<WreqRes
 }
 
 /// Session tokens leave out the anonymous device's `x-reddit-loid` and `x-reddit-session`.
-fn oauth_headers(headers: std::collections::HashMap<String, String>, token: Option<&str>) -> Vec<(String, String)> {
+pub(crate) fn oauth_headers(headers: std::collections::HashMap<String, String>, token: Option<&str>) -> Vec<(String, String)> {
 	let Some(token) = token else {
 		return headers.into_iter().collect();
 	};
