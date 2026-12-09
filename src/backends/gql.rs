@@ -101,8 +101,15 @@ async fn thread(path: &str, quarantine: bool) -> Result<Value, String> {
 	)
 	.await;
 	if response.as_ref().is_ok_and(|response| response["data"]["postInfoById"].is_null()) {
-		if let Some((_, token)) = super::cookied_json::next_token().await {
+		if let Some((label, token)) = super::cookied_json::next_token().await {
 			response = query_as("PostComments", POST_COMMENTS_HASH, &variables, Some(&token)).await;
+			if response.as_ref().is_ok_and(|response| response["data"]["postInfoById"].is_null()) {
+				if let Some(sub) = super::subreddit_of(path) {
+					if opt_in_if_quarantined(sub, &label, &token).await {
+						response = query_as("PostComments", POST_COMMENTS_HASH, &variables, Some(&token)).await;
+					}
+				}
+			}
 			// `/by_id` asks as a session itself, unless another backend answered it
 			if !post.as_ref().is_ok_and(|post| post["data"]["children"].as_array().is_some_and(|posts| !posts.is_empty())) {
 				post = posts_by_ids(vec![&format!("t3_{id}")], Some(&token)).await;
@@ -427,8 +434,12 @@ fn feed_listing(response: &Value, operation: &str, connection: &str) -> Result<V
 async fn subreddit_feed(variables: &Value) -> Result<Value, String> {
 	let mut response = query("SubredditFeedElements", SUBREDDIT_FEED_HASH, variables).await?;
 	if hidden(&response["data"]["postFeed"]) {
-		if let Some((_, token)) = super::cookied_json::next_token().await {
+		if let Some((label, token)) = super::cookied_json::next_token().await {
 			response = query_as("SubredditFeedElements", SUBREDDIT_FEED_HASH, variables, Some(&token)).await?;
+			let sub = variables["subredditName"].as_str().unwrap_or_default();
+			if hidden(&response["data"]["postFeed"]) && opt_in_if_quarantined(sub, &label, &token).await {
+				response = query_as("SubredditFeedElements", SUBREDDIT_FEED_HASH, variables, Some(&token)).await?;
+			}
 		}
 	}
 	feed_listing(&response, "SubredditFeedElements", "/postFeed/elements")
@@ -569,8 +580,12 @@ pub(crate) const SUBREDDIT_INFO_HASH: &str = "6b9c1679e69097e1c6df364adc11183afe
 /// Why Reddit won't show a subreddit, as the JSON API's `reason` names it.
 const UNAVAILABLE_REASONS: [&str; 4] = ["private", "banned", "quarantined", "gated"];
 
+fn about_variables(name: &str, filter_gated: bool) -> Value {
+	json_value!({ "subredditName": name, "filterGated": filter_gated, "includeDevvitData": false, "includeRecapFields": false, "includeWelcomePage": false })
+}
+
 async fn about(name: &str, quarantine: bool) -> Result<Value, String> {
-	let mut variables = json_value!({ "subredditName": name, "filterGated": !quarantine, "includeDevvitData": false, "includeRecapFields": false, "includeWelcomePage": false });
+	let mut variables = about_variables(name, !quarantine);
 	let response = query("SubredditInfoByName", SUBREDDIT_INFO_HASH, &variables).await?;
 	let node = &response["data"]["subredditInfoByName"];
 	if !hidden(node) {
@@ -617,6 +632,21 @@ async fn opt_in_quarantine(id: String, sub: &str, label: &str, token: &str) -> b
 	)
 	.await;
 	opted_in(result, &format!("session {label}'s account in to the quarantined r/{sub}"))
+}
+
+/// Opts the session in to `sub` if Reddit tells it the subreddit is
+/// quarantined. Feeds and posts give no reason, so this asks.
+async fn opt_in_if_quarantined(sub: &str, label: &str, token: &str) -> bool {
+	if !opt_in_quarantined() {
+		return false;
+	}
+	let Ok(response) = query_as("SubredditInfoByName", SUBREDDIT_INFO_HASH, &about_variables(sub, false), Some(token)).await else {
+		return false;
+	};
+	match quarantined_id(&response["data"]["subredditInfoByName"]) {
+		Some(id) => opt_in_quarantine(id, sub, label, token).await,
+		None => false,
+	}
 }
 
 /// The ID of a subreddit Reddit says is quarantined.
