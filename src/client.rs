@@ -647,6 +647,16 @@ pub(crate) fn reddit_get_as(path: String, token: String) -> Boxed<Result<WreqRes
 	request(&Method::GET, path, true, false, REDDIT_URL_BASE, REDDIT_URL_BASE_HOST, Some(token))
 }
 
+pub(crate) async fn reddit_set_over_18(token: &str) -> Result<WreqResponse, String> {
+	let mut headers: Vec<(String, String)> = vec![("Host".into(), REDDIT_URL_BASE_HOST.into())];
+	headers.extend(oauth_headers(OAUTH_CLIENT.load_full().headers_map.clone(), Some(token)));
+	let mut builder = CLIENT.load_full().request(Method::PATCH, format!("{REDDIT_URL_BASE}/api/v1/me/prefs"));
+	for (key, value) in headers {
+		builder = builder.header(key, value);
+	}
+	builder.body(r#"{"over_18":true,"search_include_over_18":true}"#).send().await.map_err(|e| e.to_string())
+}
+
 /// Session tokens leave out the anonymous device's `x-reddit-loid` and `x-reddit-session`.
 pub(crate) fn oauth_headers(headers: std::collections::HashMap<String, String>, token: Option<&str>) -> Vec<(String, String)> {
 	let Some(token) = token else {
