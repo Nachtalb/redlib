@@ -21,10 +21,12 @@ pub enum Problem {
 	EmptyFeed,
 	/// A notice on a page that loaded, not an error page.
 	NsfwMissing,
+	/// The same kind of notice.
+	NsfwSessionFailed,
 }
 
 impl Problem {
-	pub const ALL: [Self; 15] = [
+	pub const ALL: [Self; 16] = [
 		Self::Nsfw,
 		Self::AgeRestricted,
 		Self::Gated,
@@ -40,6 +42,7 @@ impl Problem {
 		Self::RefusedFeed,
 		Self::EmptyFeed,
 		Self::NsfwMissing,
+		Self::NsfwSessionFailed,
 	];
 
 	/// The code backends report it with, its ERRORS.md anchor and its message.
@@ -60,6 +63,11 @@ impl Problem {
 			Self::RefusedFeed => ("refused_feed", "combined-feed-refused", "Reddit refused this combined feed"),
 			Self::EmptyFeed => ("empty_feed", "combined-feed-empty", "{sub} has no subreddit that Reddit shows in a combined feed"),
 			Self::NsfwMissing => ("nsfw_missing", "nsfw-posts-missing", "NSFW posts are missing because this instance has no Reddit session"),
+			Self::NsfwSessionFailed => (
+				"nsfw_session_failed",
+				"nsfw-session-failed",
+				"NSFW posts are missing because this instance's Reddit session failed",
+			),
 		}
 	}
 

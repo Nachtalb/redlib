@@ -32,7 +32,7 @@ struct UserTemplate {
 	/// Whether all posts were hidden because they are NSFW (and user has disabled show NSFW)
 	all_posts_hidden_nsfw: bool,
 	no_posts: bool,
-	nsfw_missing: bool,
+	nsfw_missing: Option<crate::errors::Problem>,
 }
 
 // FUNCTIONS
@@ -86,17 +86,17 @@ pub async fn profile(req: Request<Body>) -> Result<Response<Body>, String> {
 			all_posts_filtered: false,
 			all_posts_hidden_nsfw: false,
 			no_posts: false,
-			nsfw_missing: false,
+			nsfw_missing: None,
 		}))
 	} else {
 		// Request user posts/comments from Reddit
-		match Post::fetch(&path, false).await {
-			Ok((mut posts, after)) => {
+		match Post::fetch_from(&path, false).await {
+			Ok((mut posts, after, left_out)) => {
 				let (_, all_posts_filtered) = filter_posts(&mut posts, &filters);
 				let no_posts = posts.is_empty();
 				let all_posts_hidden_nsfw = !no_posts && (posts.iter().all(|p| p.flags.nsfw) && setting(&req, "show_nsfw") != "on");
 				// An NSFW item in the result shows Reddit isn't withholding them
-				let missing = nsfw_missing(&req) && !posts.iter().any(|p| p.flags.nsfw);
+				let missing = nsfw_missing(&req, left_out.logged_out).filter(|_| !posts.iter().any(|p| p.flags.nsfw));
 				Ok(template(&UserTemplate {
 					user,
 					posts,
