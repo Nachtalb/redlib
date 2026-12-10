@@ -117,3 +117,11 @@ Host: set `REDLIB_REDDIT_COOKIE`. Redlib marks the session's account as over 18 
 Feeds that combine several subreddits, like a front page of subscriptions or r/a+b, come from an API that Reddit refuses to this instance. The subreddits listed under the message still open one by one.
 
 Host: try setting or renewing `REDLIB_REDDIT_COOKIE`.
+
+## Combined feed empty
+
+> r/a+b has no subreddit that Reddit shows in a combined feed
+
+Every subreddit of this feed is one Reddit leaves out of combined feeds: quarantined, banned, private, Premium-only or missing. Quarantined ones are left out for accounts that opted in too. The subreddits listed under the message open one by one, or say why they don't.
+
+Host: nothing to fix.

@@ -165,7 +165,19 @@ pub async fn community(req: Request<Body>) -> Result<Response<Body>, String> {
 		}))
 	} else {
 		let asked = format!("/r/{sub_name}/{sort}");
-		match Post::fetch_from(&path, quarantined).await {
+		let mut fetched = Post::fetch_from(&path, quarantined).await;
+		let first_page = param(&path, "after").unwrap_or_default().is_empty();
+		let nothing = fetched.as_ref().map_or(true, |(posts, ..)| posts.is_empty());
+		if nothing && first_page && (2..=MAX_CHECKED_MEMBERS).contains(&sub_name.split('+').count()) {
+			let left_out = left_out(&sub_name).await;
+			if left_out.len() == sub_name.split('+').count() {
+				return problem_error(req, Problem::EmptyFeed, Some(&sub_name), &asked).await;
+			}
+			if let (Err(_), Some(rest)) = (&fetched, feed_without(&path, &sub_name, &left_out)) {
+				fetched = Post::fetch_from(&rest, quarantined).await;
+			}
+		}
+		match fetched {
 			Err(msg) if sub.nsfw && crate::backends::is_blocked_error(&msg) => problem_error(req, Problem::Nsfw, Some(&sub_name), &asked).await,
 			Ok((posts, ..)) if hidden_empty_listing(sub.nsfw, posts.is_empty(), &path, !crate::client::session_cookies().is_empty()) => {
 				problem_error(req, Problem::Nsfw, Some(&sub_name), &asked).await
@@ -209,6 +221,36 @@ pub async fn community(req: Request<Body>) -> Result<Response<Body>, String> {
 /// An empty first page of an NSFW listing is Reddit hiding it only when no session is configured.
 fn hidden_empty_listing(nsfw: bool, empty: bool, path: &str, has_session: bool) -> bool {
 	nsfw && empty && param(path, "after").unwrap_or_default().is_empty() && !has_session
+}
+
+/// The most members a combined feed is checked one by one for.
+const MAX_CHECKED_MEMBERS: usize = 8;
+
+/// The members of the combined feed `subs` that Reddit puts in no combined
+/// feed: quarantined, banned, private, Premium-only and missing ones.
+async fn left_out(subs: &str) -> Vec<&str> {
+	let mut left_out = Vec::new();
+	for sub in subs.split('+') {
+		let reason = crate::backends::gql::unavailable_reason(sub).await;
+		let problem = reason.as_deref().and_then(Problem::of);
+		if matches!(
+			problem,
+			Some(Problem::Quarantined | Problem::Banned | Problem::Private | Problem::PremiumOnly | Problem::NotFound)
+		) {
+			left_out.push(sub);
+		}
+	}
+	left_out
+}
+
+/// The feed `path` of `subs` without its members `left_out`, when that changes it.
+fn feed_without(path: &str, subs: &str, left_out: &[&str]) -> Option<String> {
+	let rest: Vec<&str> = subs.split('+').filter(|sub| !left_out.contains(sub)).collect();
+	if left_out.is_empty() || rest.is_empty() {
+		return None;
+	}
+	let prefix = format!("/r/{}/", subs.replace('+', "%2B"));
+	Some(format!("/r/{}/{}", rest.join("%2B"), path.strip_prefix(&prefix)?))
 }
 
 /// What keeps Redlib out of the single subreddit `sub` as a whole, if anything.
@@ -952,6 +994,25 @@ mod tests {
 			assert!(quarantined.is_ok());
 			let gated = subreddit("drugs", true).await;
 			assert!(gated.is_ok());
+		});
+	}
+
+	#[test]
+	fn test_feed_without_drops_only_the_members_left_out() {
+		let path = "/r/rust%2Bedgy%2Baaa/new.json?&raw_json=1";
+		assert_eq!(feed_without(path, "rust+edgy+aaa", &["edgy"]).as_deref(), Some("/r/rust%2Baaa/new.json?&raw_json=1"));
+		assert_eq!(feed_without(path, "rust+edgy+aaa", &["edgy", "aaa"]).as_deref(), Some("/r/rust/new.json?&raw_json=1"));
+		assert_eq!(feed_without(path, "rust+edgy+aaa", &[]), None);
+		assert_eq!(feed_without(path, "rust+edgy+aaa", &["rust", "edgy", "aaa"]), None);
+	}
+
+	#[test]
+	fn test_left_out_names_the_members_of_no_combined_feed() {
+		crate::client::block_on_shared(async {
+			assert_eq!(
+				left_out("rust+edgy+aaa+thisdoesnotexist12345xyz+lounge+gonewild+drugs").await,
+				["edgy", "aaa", "thisdoesnotexist12345xyz", "lounge"]
+			);
 		});
 	}
 }

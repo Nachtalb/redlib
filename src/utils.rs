@@ -1755,8 +1755,16 @@ pub async fn error(req: Request<Body>, msg: &str) -> Result<Response<Body>, Stri
 
 /// Renders the error message of `problem` for r/`sub`, asked from Reddit as `path`.
 pub async fn problem_error(req: Request<Body>, problem: Problem, sub: Option<&str>, path: &str) -> Result<Response<Body>, String> {
-	let subreddits = if problem == Problem::Refused { combined_feed_subreddits(path) } else { Vec::new() };
-	let problem = if subreddits.is_empty() { problem } else { Problem::RefusedFeed };
+	let subreddits = if matches!(problem, Problem::Refused | Problem::EmptyFeed) {
+		combined_feed_subreddits(path)
+	} else {
+		Vec::new()
+	};
+	let problem = if problem == Problem::Refused && !subreddits.is_empty() {
+		Problem::RefusedFeed
+	} else {
+		problem
+	};
 	render_error(req, problem.message(sub), "", problem.help_url(), path, subreddits)
 }
 

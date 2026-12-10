@@ -618,6 +618,13 @@ async fn about(name: &str, quarantine: bool) -> Result<Value, String> {
 	about_json(&response["data"]["subredditInfoByName"], name)
 }
 
+/// Why Reddit doesn't show r/`name` logged out (`banned`, `quarantined`, ...).
+/// Asked logged out, so no session's account opts in to anything.
+pub async fn unavailable_reason(name: &str) -> Option<String> {
+	let response = query("SubredditInfoByName", SUBREDDIT_INFO_HASH, &about_variables(name, false)).await.ok()?;
+	about_json(&response["data"]["subredditInfoByName"], name).err()
+}
+
 const OPT_IN_GATED_HASH: &str = "2f5d960d89de68ea1ce9fcac9cbacfd1161c78e990c8bf79668cf03555bd5678";
 const OPT_IN_QUARANTINED_HASH: &str = "48f2a98b4df9e6ebb67451c25b35be3f6bd597391a1e13984e0c68680dbdf84a";
 
