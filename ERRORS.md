@@ -102,6 +102,14 @@ Host: try setting or renewing `REDLIB_REDDIT_COOKIE`. If a session is set, it ma
 
 Visitor: try again later.
 
+## NSFW posts missing
+
+> NSFW posts are missing because this instance has no Reddit session
+
+You have "Show NSFW posts" on, but Reddit leaves NSFW posts out of search results, user pages and some combined feeds unless an account marked as over 18 asks. The page shows everything else.
+
+Host: set `REDLIB_REDDIT_COOKIE`. Redlib marks the session's account as over 18 by itself unless `REDLIB_REDDIT_COOKIE_SET_OVER_18` is `off`.
+
 ## Combined feed refused
 
 > Reddit refused this combined feed

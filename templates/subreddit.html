@@ -46,6 +46,8 @@
                     </form>
                 {% endif %}
 
+                {% include "nsfw_missing.html" %}
+
                 {% if all_posts_hidden_nsfw %}
                     <center>All posts are hidden because they are NSFW. Enable "Show NSFW posts" in settings to view.</center>
                 {% endif %}

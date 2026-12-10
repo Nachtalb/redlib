@@ -57,6 +57,8 @@
             {% endfor %}
         </div>
 
+        {% include "nsfw_missing.html" %}
+
         {% if !is_filtered && (subreddits.len() > 0 || users.len() > 0) %}
             <div id="search_subreddits"{% if params.tab.name == "communities" || params.tab.name == "people" %} class="search_results"{% endif %}>
                 {% for subreddit in subreddits %}

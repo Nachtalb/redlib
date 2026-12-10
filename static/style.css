@@ -2385,7 +2385,7 @@ main:has(> #error) {
 #error h1 span {
     white-space: nowrap;
 }
-#error .error_help {
+.error_help {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -2394,7 +2394,7 @@ main:has(> #error) {
     border-radius: 50%;
     background: var(--foreground);
 }
-#error .error_help svg {
+.error_help svg {
     width: 0.65em;
     height: 0.65em;
     stroke: var(--accent);
@@ -2505,6 +2505,19 @@ body.update_footer_shown {
 
 .listing_warn a {
     color: var(--accent);
+}
+
+.nsfw_missing {
+    margin: 10px 0;
+    padding: 8px 12px;
+    border-radius: 5px;
+    background: var(--foreground);
+    text-align: center;
+}
+
+.nsfw_missing .error_help {
+    vertical-align: middle;
+    background: var(--background);
 }
 
 /* NSFW Landing Page */

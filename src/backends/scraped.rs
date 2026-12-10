@@ -121,8 +121,16 @@ pub(super) async fn combined_feed(path: &str, quarantine: bool, session: Option<
 	if let Some(children) = posts["data"]["children"].as_array_mut() {
 		children.sort_by_key(|post| ids.iter().position(|id| id.strip_prefix("t3_") == post["data"]["id"].as_str()));
 	}
+	note_dropped(&mut posts, ids.len());
 	posts["data"]["after"] = after.into();
 	Ok(posts)
+}
+
+/// Records how many of the `listed` posts Reddit left out of `posts`. Logged
+/// out, it lists NSFW posts on the page but often doesn't hand them out.
+fn note_dropped(posts: &mut Value, listed: usize) {
+	let returned = posts["data"]["children"].as_array().map_or(0, Vec::len);
+	posts["data"]["dropped"] = listed.saturating_sub(returned).into();
 }
 
 /// The reddit.com page for a combined feed's API `path`, `None` for other
@@ -671,6 +679,16 @@ fn unix_time(timestamp: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn test_note_dropped_counts_the_posts_reddit_left_out() {
+		let mut some = listing(vec![json!({}), json!({})]);
+		note_dropped(&mut some, 5);
+		assert_eq!(some["data"]["dropped"], 3);
+		let mut all = listing(vec![json!({}), json!({})]);
+		note_dropped(&mut all, 2);
+		assert_eq!(all["data"]["dropped"], 0);
+	}
 
 	#[tokio::test]
 	async fn test_shreddit_fragment_rejects_other_paths() {

@@ -378,13 +378,12 @@ pub struct Post {
 impl Post {
 	/// Fetch posts of a user or subreddit and return a vector of posts and the "after" value
 	pub async fn fetch(path: &str, quarantine: bool) -> Result<(Vec<Self>, String), String> {
-		// Send a request to the url
-		let res = match json(path.to_string(), quarantine).await {
-			// If success, receive JSON in response
-			Ok(response) => response,
-			// If the Reddit API returns an error, exit this function
-			Err(msg) => return Err(msg),
-		};
+		Self::fetch_from(path, quarantine).await.map(|(posts, after, _)| (posts, after))
+	}
+
+	/// `fetch`, with whether Reddit listed posts on the page that it then didn't hand out.
+	pub async fn fetch_from(path: &str, quarantine: bool) -> Result<(Vec<Self>, String, bool), String> {
+		let res = json(path.to_string(), quarantine).await?;
 
 		// Fetch the list of posts from the JSON response
 		let Some(post_list) = res["data"]["children"].as_array() else {
@@ -485,7 +484,11 @@ impl Post {
 				out_url: post["data"]["url_overridden_by_dest"].as_str().map(|a| a.to_string()),
 			});
 		}
-		Ok((posts, res["data"]["after"].as_str().unwrap_or_default().to_string()))
+		Ok((
+			posts,
+			res["data"]["after"].as_str().unwrap_or_default().to_string(),
+			res["data"]["dropped"].as_u64().unwrap_or_default() > 0,
+		))
 	}
 }
 
@@ -1814,6 +1817,12 @@ pub fn nsfw_query(req: &Request<Body>) -> &'static str {
 	}
 }
 
+/// Whether Reddit left NSFW items out of a search or user page: the visitor
+/// wants them, but Reddit only gives them to a session and the instance has none.
+pub fn nsfw_missing(req: &Request<Body>) -> bool {
+	!nsfw_query(req).is_empty() && crate::client::session_cookies().is_empty()
+}
+
 /// Returns true if the config/env variable `REDLIB_SFW_ONLY` carries the
 /// value `on`.
 ///
@@ -2985,5 +2994,12 @@ How`s your monitor by the way? Any IPS bleed whatsoever? I either got lucky or t
 		let source = "https://github.com/redlib-org/redlib";
 		assert_eq!(super::version_url_for(source, "2026.1102.1", "abc"), format!("{source}/releases/tag/2026.1102.1"));
 		assert_eq!(super::version_url_for(source, "dev-0123456", "0123456789"), format!("{source}/commit/0123456789"));
+	}
+
+	#[test]
+	fn test_nsfw_missing_needs_show_nsfw_and_no_session() {
+		let with = |cookie: &str| hyper::Request::builder().header("Cookie", cookie).body(crate::body::Body::from("")).unwrap();
+		assert!(!super::nsfw_missing(&with("show_nsfw=off")));
+		assert_eq!(super::nsfw_missing(&with("show_nsfw=on")), crate::client::session_cookies().is_empty());
 	}
 }

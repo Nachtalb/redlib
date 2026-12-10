@@ -122,6 +122,7 @@ struct SearchTemplate {
 	/// Whether all posts were hidden because they are NSFW (and user has disabled show NSFW)
 	all_posts_hidden_nsfw: bool,
 	no_posts: bool,
+	nsfw_missing: bool,
 }
 
 /// Regex matched against search queries to determine if they are reddit urls.
@@ -190,6 +191,7 @@ pub async fn find(req: Request<Body>) -> Result<Response<Body>, String> {
 		all_posts_filtered: false,
 		all_posts_hidden_nsfw: false,
 		no_posts: false,
+		nsfw_missing: utils::nsfw_missing(&req),
 		sub,
 	};
 
@@ -255,6 +257,8 @@ pub async fn find(req: Request<Body>) -> Result<Response<Body>, String> {
 			page.no_posts = posts.is_empty();
 			page.all_posts_hidden_nsfw = !page.no_posts && (posts.iter().all(|p| p.flags.nsfw) && setting(&req, "show_nsfw") != "on");
 			page.all_posts_filtered = all_posts_filtered;
+			// An NSFW result shows Reddit isn't withholding them
+			page.nsfw_missing &= !posts.iter().any(|p| p.flags.nsfw);
 			page.posts = posts;
 			page.params.after = encode(&after);
 			Ok(template(&page))
@@ -400,6 +404,7 @@ mod tests {
 			all_posts_filtered: false,
 			all_posts_hidden_nsfw: false,
 			no_posts: false,
+			nsfw_missing: false,
 			sub: if restrict_sr.is_empty() { String::new() } else { "rust".to_string() },
 		}
 	}
@@ -485,5 +490,15 @@ mod tests {
 			let html = results.render().unwrap();
 			assert!(html.contains(r#"width="405" height="720" style="--w: 405; --h: 720""#), "use_hls={hls}: {html}");
 		}
+	}
+
+	#[test]
+	fn test_nsfw_missing_banner_links_its_help_entry() {
+		let mut results = page("posts", "relevance", "");
+		assert!(!results.render().unwrap().contains("NSFW posts are missing"));
+		results.nsfw_missing = true;
+		let html = results.render().unwrap();
+		assert!(html.contains("NSFW posts are missing because this instance has no Reddit session"), "{html}");
+		assert!(html.contains("ERRORS.md#nsfw-posts-missing"), "{html}");
 	}
 }
