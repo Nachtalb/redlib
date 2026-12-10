@@ -2567,6 +2567,90 @@ mod tests {
 		});
 	}
 
+	/// The posts of a combined feed and the subreddits they come from, lowercase.
+	async fn combined_feed(subs: &str, sort: &str) -> Result<Vec<String>, String> {
+		let path = format!("/r/{}/{sort}.json?&raw_json=1&limit=100", subs.replace('+', "%2B"));
+		let (posts, _) = Post::fetch(&path, false).await?;
+		Ok(posts.into_iter().map(|post| post.community.to_lowercase()).collect())
+	}
+
+	/// Asserts the feed of `subs` has posts of every one of `shown`, and of no other subreddit.
+	async fn assert_combined_feed(subs: &str, sort: &str, shown: &[&str]) {
+		let from = combined_feed(subs, sort).await.unwrap_or_else(|e| panic!("r/{subs}/{sort}: {e}"));
+		for sub in shown {
+			assert!(from.iter().any(|s| s == sub), "r/{subs}/{sort}: no posts of r/{sub}, only of {:?}", unique(&from));
+		}
+		assert!(from.iter().all(|s| shown.contains(&s.as_str())), "r/{subs}/{sort}: posts of {:?}", unique(&from));
+	}
+
+	fn unique(subs: &[String]) -> std::collections::BTreeSet<&String> {
+		subs.iter().collect()
+	}
+
+	/// What a combined feed shows by the kind of its member subreddits: r/rust
+	/// and r/golang are open, r/gonewild and r/GirlsGW NSFW, r/drugs and
+	/// r/cocaine gated, r/edgy and r/FULLCOMMUNISM quarantined, r/aaa banned,
+	/// r/lounge Premium-only.
+	const COMBINED_FEEDS: [(&str, &[&str]); 12] = [
+		("rust+golang", &["rust", "golang"]),
+		("rust+gonewild", &["rust", "gonewild"]),
+		("gonewild+GirlsGW", &["gonewild", "girlsgw"]),
+		("drugs+rust", &["drugs", "rust"]),
+		("drugs+cocaine", &["drugs", "cocaine"]),
+		("drugs+gonewild", &["drugs", "gonewild"]),
+		// A member Reddit doesn't serve is left out; the rest of the feed loads
+		("drugs+aaa", &["drugs"]),
+		("rust+lounge", &["rust"]),
+		("rust+thisdoesnotexist12345xyz", &["rust"]),
+		// Reddit puts quarantined subreddits in no combined feed, opted in or not
+		("rust+edgy", &["rust"]),
+		("drugs+edgy", &["drugs"]),
+		("gonewild+edgy", &["gonewild"]),
+	];
+
+	#[test]
+	fn test_fetching_combined_feeds_hot() {
+		// Logged out, Reddit leaves NSFW and gated members out on some days and not on others
+		if crate::client::session_cookies().is_empty() {
+			return;
+		}
+		crate::client::block_on_shared(async {
+			for (subs, shown) in COMBINED_FEEDS {
+				assert_combined_feed(subs, "hot", shown).await;
+			}
+			assert!(combined_feed("aaa+thisdoesnotexist12345xyz", "hot").await.is_err());
+			let quarantined = combined_feed("edgy+FULLCOMMUNISM", "hot").await;
+			assert!(quarantined.as_ref().map_or(true, Vec::is_empty), "r/edgy+FULLCOMMUNISM/hot: {quarantined:?}");
+		});
+	}
+
+	#[test]
+	#[ignore = "www.reddit.com answers GitHub's runners with 403; run with --include-ignored"]
+	fn test_fetching_combined_feeds_new() {
+		if crate::client::session_cookies().is_empty() {
+			return;
+		}
+		crate::client::block_on_shared(async {
+			// New is by time, so a quiet member may have no post among the newest
+			for (subs, sure) in [
+				("rust+golang", "rust"),
+				("rust+gonewild", "gonewild"),
+				("drugs+rust", "drugs"),
+				("drugs+gonewild", "gonewild"),
+				("drugs+aaa", "drugs"),
+				("rust+edgy", "rust"),
+			] {
+				let from = combined_feed(subs, "new").await.unwrap_or_else(|e| panic!("r/{subs}/new: {e}"));
+				assert!(from.iter().any(|s| s == sure), "r/{subs}/new: no posts of r/{sure}, only of {:?}", unique(&from));
+				assert!(
+					from.iter().all(|s| subs.to_lowercase().split('+').any(|sub| sub == s)),
+					"r/{subs}/new: posts of {:?}",
+					unique(&from)
+				);
+			}
+		});
+	}
+
 	#[test]
 	fn test_fetching_nsfw_subreddit() {
 		crate::client::block_on_shared(async {
