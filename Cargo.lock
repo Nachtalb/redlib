@@ -2047,7 +2047,7 @@ dependencies = [
 
 [[package]]
 name = "redlib"
-version = "2026.1209.2"
+version = "2026.1210.1"
 dependencies = [
  "arc-swap",
  "askama",
