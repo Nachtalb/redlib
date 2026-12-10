@@ -1,6 +1,6 @@
 //! Reddit's OAuth JSON API with the instance's anonymous app token.
 
-use super::{check_json, non_json_failure, Backend, Failure, Fetch, Kind};
+use super::{check_json, new_or_rising, non_json_failure, Backend, Failure, Fetch, Kind};
 use crate::client::{
 	burn_rate_limit_unit, current_emulation, fingerprint_blocked, is_fingerprint_block, now_secs, reddit_get, IntoHyperResponse, OAUTH_IS_ROLLING_OVER,
 	OAUTH_RATELIMIT_REMAINING,
@@ -54,6 +54,10 @@ async fn browser_blocked(emulation: usize) -> bool {
 }
 
 async fn fetch(path: &str, quarantine: bool) -> Result<Value, Failure> {
+	// Reddit refuses these to every anonymous token, so asking only costs a request
+	if new_or_rising(path) {
+		return Err(Failure::Unsupported);
+	}
 	let path = &*Kind::anonymous_json_path(path);
 	// First, handle rolling over the OAUTH_CLIENT if need be.
 	let current_rate_limit = OAUTH_RATELIMIT_REMAINING.load(Ordering::SeqCst);
