@@ -2154,6 +2154,21 @@ pub fn build_rss_items(posts: &[Post]) -> Vec<Item> {
 	posts.iter().filter(|post| !(sfw_only() && post.nsfw)).map(build_rss_item).collect()
 }
 
+/// The feed items of `posts`, led by an item that names `missing`: a feed has
+/// no other place for the notice a page shows.
+pub fn build_rss_items_with_notice(posts: &[Post], missing: Option<Problem>) -> Vec<Item> {
+	let notice = missing.map(|problem| Item {
+		title: Some(problem.message(None)),
+		link: Some(problem.help_url()),
+		guid: Some(Guid {
+			value: problem.help_url(),
+			permalink: true,
+		}),
+		..Default::default()
+	});
+	notice.into_iter().chain(build_rss_items(posts)).collect()
+}
+
 /// Serializes a feed into an HTTP response.
 pub fn rss_response(channel: &Channel) -> Response<Body> {
 	let mut res = Response::new(Body::from(channel.to_string().into_bytes()));
@@ -3119,5 +3134,15 @@ How`s your monitor by the way? Any IPS bleed whatsoever? I either got lucky or t
 		assert_eq!(super::missing_problem(true, true, true), Some(super::Problem::NsfwSessionFailed));
 		assert_eq!(super::missing_problem(true, true, false), None);
 		assert_eq!(super::missing_problem(false, true, true), None);
+	}
+
+	#[test]
+	fn test_rss_notice_leads_the_feed_once() {
+		let items = super::build_rss_items_with_notice(&[], Some(super::Problem::NsfwMissing));
+		assert_eq!(items.len(), 1);
+		assert_eq!(items[0].title(), Some("NSFW posts are missing because this instance has no Reddit session"));
+		assert!(items[0].link().is_some_and(|link| link.ends_with("ERRORS.md#nsfw-posts-missing")));
+		assert_eq!(items[0].guid().map(rss::Guid::value), items[0].link());
+		assert!(super::build_rss_items_with_notice(&[], None).is_empty());
 	}
 }

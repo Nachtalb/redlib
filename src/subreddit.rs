@@ -3,8 +3,9 @@
 use crate::body::Body;
 use crate::errors::Problem;
 use crate::utils::{
-	build_rss_items, catch_random, clean_url, enable_rss, error, filter_posts, format_num, format_url, get_filters, info, nsfw_landing, param, problem_error, redirect,
-	rewrite_urls, rss_page_link, rss_page_path, rss_response, setting, should_be_nsfw_gated, template, val, Link, Post, Preferences, Subreddit, Widget, RSS_LISTING_SORTS,
+	build_rss_items_with_notice, catch_random, clean_url, enable_rss, error, filter_posts, format_num, format_url, get_filters, info, nsfw_landing, param, problem_error,
+	redirect, rewrite_urls, rss_page_link, rss_page_path, rss_response, setting, should_be_nsfw_gated, template, val, Link, Post, Preferences, Subreddit, Widget,
+	RSS_LISTING_SORTS,
 };
 use crate::{backends::json, server::RequestExt, server::ResponseExt};
 use askama::Template;
@@ -825,14 +826,15 @@ pub async fn rss(req: Request<Body>) -> Result<Response<Body>, String> {
 		params.push_str(&format!("&geo_filter={}", Preferences::new(&req).geo_filter));
 	}
 	let path = format!("/r/{}/{sort}.json?{}{params}", sub.replace('+', "%2B"), req.uri().query().unwrap_or_default());
-	let posts = match Post::fetch(&path, false).await {
+	let (posts, left_out) = match Post::fetch_from(&path, false).await {
 		// Reddit answers a logged-out request for an NSFW subreddit with an empty listing
-		Ok((posts, _)) if hidden_empty_listing(subreddit.nsfw, posts.is_empty(), &path, !crate::client::session_cookies().is_empty()) => {
+		Ok((posts, ..)) if hidden_empty_listing(subreddit.nsfw, posts.is_empty(), &path, !crate::client::session_cookies().is_empty()) => {
 			return problem_error(req, Problem::Nsfw, Some(&sub), &format!("/r/{sub}/{sort}")).await
 		}
-		Ok((posts, _)) => posts,
+		Ok((posts, _, left_out)) => (posts, left_out),
 		Err(msg) => return error_in(req, &msg).await,
 	};
+	let missing = crate::utils::nsfw_missing(&req, false).filter(|_| left_out.dropped);
 
 	let title = match sort.as_str() {
 		"comments" => format!("Comments in {}", subreddit.title),
@@ -842,7 +844,7 @@ pub async fn rss(req: Request<Body>) -> Result<Response<Body>, String> {
 		.title(title)
 		.description(&subreddit.description)
 		.link(rss_page_link(&req))
-		.items(build_rss_items(&posts))
+		.items(build_rss_items_with_notice(&posts, missing))
 		.build();
 
 	Ok(rss_response(&channel))

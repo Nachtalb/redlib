@@ -291,7 +291,8 @@ pub async fn rss(req: Request<Body>) -> Result<Response<Body>, String> {
 		return error(req, "Only post searches have feeds").await;
 	}
 
-	let (posts, _) = Post::fetch(&path, false).await?;
+	let (posts, _, left_out) = Post::fetch_from(&path, false).await?;
+	let missing = utils::nsfw_missing(&req, left_out.logged_out).filter(|_| !posts.iter().any(|p| p.flags.nsfw));
 
 	let title = match req.param("sub") {
 		Some(sub) if param(&path, "restrict_sr").is_some() => format!("Search results for \"{query}\" in r/{sub}"),
@@ -300,7 +301,7 @@ pub async fn rss(req: Request<Body>) -> Result<Response<Body>, String> {
 	let channel = ChannelBuilder::default()
 		.title(title)
 		.link(utils::rss_page_link(&req))
-		.items(utils::build_rss_items(&posts))
+		.items(utils::build_rss_items_with_notice(&posts, missing))
 		.build();
 
 	Ok(utils::rss_response(&channel))
