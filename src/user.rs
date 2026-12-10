@@ -2,8 +2,8 @@
 use crate::body::Body;
 use crate::errors::Problem;
 use crate::utils::{
-	build_rss_items, enable_rss, error, filter_posts, format_url, get_filters, nsfw_landing, param, problem_error, rss_page_link, rss_response, setting, should_be_nsfw_gated,
-	template, Post, Preferences, User, RSS_USER_LISTINGS,
+	build_rss_items, enable_rss, error, filter_posts, format_url, get_filters, nsfw_landing, nsfw_query, param, problem_error, rss_page_link, rss_response, setting,
+	should_be_nsfw_gated, template, Post, Preferences, User, RSS_USER_LISTINGS,
 };
 use crate::{backends::json, server::RequestExt};
 use askama::Template;
@@ -45,9 +45,10 @@ pub async fn profile(req: Request<Body>) -> Result<Response<Body>, String> {
 
 	// Build the Reddit JSON API path
 	let path = format!(
-		"/user/{}/{listing}.json?{}&raw_json=1",
+		"/user/{}/{listing}.json?{}{}&raw_json=1",
 		req.param("name").unwrap_or_else(|| "reddit".to_string()),
 		req.uri().query().unwrap_or_default(),
+		nsfw_query(&req),
 	);
 	let url = String::from(req.uri().path_and_query().map_or("", |val| val.as_str()));
 	let redirect_url = url[1..].replace('?', "%3F").replace('&', "%26");
@@ -161,7 +162,7 @@ pub async fn rss(req: Request<Body>) -> Result<Response<Body>, String> {
 		return error(req, "Unknown feed listing").await;
 	}
 
-	let path = format!("/user/{user_str}/{listing}.json?{}&raw_json=1", req.uri().query().unwrap_or_default());
+	let path = format!("/user/{user_str}/{listing}.json?{}{}&raw_json=1", req.uri().query().unwrap_or_default(), nsfw_query(&req));
 	let about = user(&user_str).await;
 	let about_error = about.as_ref().err().cloned();
 	let user_obj = about.unwrap_or_default();

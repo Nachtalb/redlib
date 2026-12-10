@@ -130,11 +130,7 @@ static REDDIT_URL_MATCH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^https?
 // SERVICES
 pub async fn find(req: Request<Body>) -> Result<Response<Body>, String> {
 	// This ensures that during a search, no NSFW posts are fetched at all
-	let nsfw_results = if setting(&req, "show_nsfw") == "on" && !utils::sfw_only() {
-		"&include_over_18=on"
-	} else {
-		""
-	};
+	let nsfw_results = utils::nsfw_query(&req);
 	let uri_path = req.uri().path().replace("+", "%2B");
 	let path = format!("{}.json?{}{}&raw_json=1", uri_path, req.uri().query().unwrap_or_default(), nsfw_results);
 	let mut query = param(&path, "q").unwrap_or_default();
@@ -278,11 +274,7 @@ pub async fn rss(req: Request<Body>) -> Result<Response<Body>, String> {
 		return Ok(error(req, "RSS is disabled on this instance.").await.unwrap_or_default());
 	}
 
-	let nsfw_results = if setting(&req, "show_nsfw") == "on" && !utils::sfw_only() {
-		"&include_over_18=on"
-	} else {
-		""
-	};
+	let nsfw_results = utils::nsfw_query(&req);
 	let page_path = utils::rss_page_path(&req).replace('+', "%2B");
 	let path = format!("{page_path}.json?{}{nsfw_results}&raw_json=1", req.uri().query().unwrap_or_default());
 
