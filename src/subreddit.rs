@@ -32,6 +32,7 @@ struct SubredditTemplate {
 	/// Whether all posts were hidden because they are NSFW (and user has disabled show NSFW)
 	all_posts_hidden_nsfw: bool,
 	no_posts: bool,
+	nsfw_missing: bool,
 }
 
 #[derive(Template)]
@@ -160,15 +161,16 @@ pub async fn community(req: Request<Body>) -> Result<Response<Body>, String> {
 			all_posts_filtered: false,
 			all_posts_hidden_nsfw: false,
 			no_posts: false,
+			nsfw_missing: false,
 		}))
 	} else {
 		let asked = format!("/r/{sub_name}/{sort}");
-		match Post::fetch(&path, quarantined).await {
+		match Post::fetch_from(&path, quarantined).await {
 			Err(msg) if sub.nsfw && crate::backends::is_blocked_error(&msg) => problem_error(req, Problem::Nsfw, Some(&sub_name), &asked).await,
-			Ok((posts, _)) if hidden_empty_listing(sub.nsfw, posts.is_empty(), &path, !crate::client::session_cookies().is_empty()) => {
+			Ok((posts, ..)) if hidden_empty_listing(sub.nsfw, posts.is_empty(), &path, !crate::client::session_cookies().is_empty()) => {
 				problem_error(req, Problem::Nsfw, Some(&sub_name), &asked).await
 			}
-			Ok((mut posts, after)) => {
+			Ok((mut posts, after, dropped)) => {
 				let clean_urls = setting(&req, "clean_urls");
 				if clean_urls == "on".to_owned() {
 					posts.iter_mut().for_each(|post| post.media.url = clean_url(post.media.url.clone()));
@@ -180,6 +182,7 @@ pub async fn community(req: Request<Body>) -> Result<Response<Body>, String> {
 					posts.sort_by_key(|post| std::cmp::Reverse(post.created_ts));
 					posts.sort_by_key(|post| std::cmp::Reverse(post.flags.stickied));
 				}
+				let nsfw_missing = dropped && crate::utils::nsfw_missing(&req);
 				Ok(template(&SubredditTemplate {
 					sub,
 					posts,
@@ -192,6 +195,7 @@ pub async fn community(req: Request<Body>) -> Result<Response<Body>, String> {
 					all_posts_filtered,
 					all_posts_hidden_nsfw,
 					no_posts,
+					nsfw_missing,
 				}))
 			}
 			Err(msg) => match Problem::of_feed(&msg, sub.nsfw, about_error.as_deref()) {

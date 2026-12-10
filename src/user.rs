@@ -2,8 +2,8 @@
 use crate::body::Body;
 use crate::errors::Problem;
 use crate::utils::{
-	build_rss_items, enable_rss, error, filter_posts, format_url, get_filters, nsfw_landing, nsfw_query, param, problem_error, rss_page_link, rss_response, setting,
-	should_be_nsfw_gated, template, Post, Preferences, User, RSS_USER_LISTINGS,
+	build_rss_items, enable_rss, error, filter_posts, format_url, get_filters, nsfw_landing, nsfw_missing, nsfw_query, param, problem_error, rss_page_link, rss_response,
+	setting, should_be_nsfw_gated, template, Post, Preferences, User, RSS_USER_LISTINGS,
 };
 use crate::{backends::json, server::RequestExt};
 use askama::Template;
@@ -32,6 +32,7 @@ struct UserTemplate {
 	/// Whether all posts were hidden because they are NSFW (and user has disabled show NSFW)
 	all_posts_hidden_nsfw: bool,
 	no_posts: bool,
+	nsfw_missing: bool,
 }
 
 // FUNCTIONS
@@ -85,6 +86,7 @@ pub async fn profile(req: Request<Body>) -> Result<Response<Body>, String> {
 			all_posts_filtered: false,
 			all_posts_hidden_nsfw: false,
 			no_posts: false,
+			nsfw_missing: false,
 		}))
 	} else {
 		// Request user posts/comments from Reddit
@@ -93,6 +95,8 @@ pub async fn profile(req: Request<Body>) -> Result<Response<Body>, String> {
 				let (_, all_posts_filtered) = filter_posts(&mut posts, &filters);
 				let no_posts = posts.is_empty();
 				let all_posts_hidden_nsfw = !no_posts && (posts.iter().all(|p| p.flags.nsfw) && setting(&req, "show_nsfw") != "on");
+				// An NSFW item in the result shows Reddit isn't withholding them
+				let missing = nsfw_missing(&req) && !posts.iter().any(|p| p.flags.nsfw);
 				Ok(template(&UserTemplate {
 					user,
 					posts,
@@ -106,6 +110,7 @@ pub async fn profile(req: Request<Body>) -> Result<Response<Body>, String> {
 					all_posts_filtered,
 					all_posts_hidden_nsfw,
 					no_posts,
+					nsfw_missing: missing,
 				}))
 			}
 			Err(msg) => listing_error(req, &username, about_error.as_deref(), &msg).await,

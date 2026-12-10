@@ -18,10 +18,12 @@ pub enum Problem {
 	UserNotFound,
 	Refused,
 	RefusedFeed,
+	/// A notice on a page that loaded, not an error page.
+	NsfwMissing,
 }
 
 impl Problem {
-	pub const ALL: [Self; 13] = [
+	pub const ALL: [Self; 14] = [
 		Self::Nsfw,
 		Self::AgeRestricted,
 		Self::Gated,
@@ -35,6 +37,7 @@ impl Problem {
 		Self::UserNotFound,
 		Self::Refused,
 		Self::RefusedFeed,
+		Self::NsfwMissing,
 	];
 
 	/// The code backends report it with, its ERRORS.md anchor and its message.
@@ -53,6 +56,7 @@ impl Problem {
 			Self::UserNotFound => ("user_not_found", "user-not-found", "{user} does not exist"),
 			Self::Refused => ("Reddit refused this request", "request-refused", "Reddit refused this request"),
 			Self::RefusedFeed => ("refused_feed", "combined-feed-refused", "Reddit refused this combined feed"),
+			Self::NsfwMissing => ("nsfw_missing", "nsfw-posts-missing", "NSFW posts are missing because this instance has no Reddit session"),
 		}
 	}
 
