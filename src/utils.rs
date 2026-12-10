@@ -1804,6 +1804,16 @@ pub async fn info(req: Request<Body>, msg: &str) -> Result<Response<Body>, Strin
 	Ok(Response::builder().status(200).header("content-type", "text/html").body(body.into()).unwrap_or_default())
 }
 
+/// The query part that asks Reddit for NSFW items too, for a visitor who has
+/// "Show NSFW posts" on. Search and user pages leave them out otherwise.
+pub fn nsfw_query(req: &Request<Body>) -> &'static str {
+	if setting(req, "show_nsfw") == "on" && !sfw_only() {
+		"&include_over_18=on"
+	} else {
+		""
+	}
+}
+
 /// Returns true if the config/env variable `REDLIB_SFW_ONLY` carries the
 /// value `on`.
 ///
@@ -2273,6 +2283,13 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn test_nsfw_query_follows_the_show_nsfw_setting() {
+		let with = |cookie: &str| hyper::Request::builder().header("Cookie", cookie).body(crate::body::Body::from("")).unwrap();
+		assert_eq!(super::nsfw_query(&with("show_nsfw=on")), "&include_over_18=on");
+		assert_eq!(super::nsfw_query(&with("show_nsfw=off")), "");
+	}
+
 	#[tokio::test]
 	async fn test_redirect_body_escapes_the_path() {
 		let body = super::redirect("/search?q=\"><img src=x>&t=all").into_body().collect_bytes().await.unwrap();
@@ -2512,6 +2529,32 @@ mod tests {
 			let subreddit = Post::fetch("/r/drugs", true).await;
 			assert!(subreddit.is_ok());
 			assert!(!subreddit.unwrap().0.is_empty());
+		});
+	}
+
+	/// A user's NSFW posts load for a visitor who has "Show NSFW posts" on.
+	/// The users are today's posters of an NSFW subreddit.
+	#[test]
+	fn test_fetching_a_users_nsfw_posts() {
+		// Logged out, Reddit leaves a user's NSFW posts out without saying so
+		if crate::client::session_cookies().is_empty() {
+			return;
+		}
+		crate::client::block_on_shared(async {
+			let (posts, _) = Post::fetch("/r/gonewild/hot.json?&raw_json=1", false).await.expect("r/gonewild");
+			let mut authors: Vec<String> = posts.into_iter().map(|post| post.author.name).filter(|name| name != "[deleted]").collect();
+			authors.dedup();
+			authors.truncate(3);
+			assert!(!authors.is_empty(), "r/gonewild has no posts with an author");
+			for author in &authors {
+				let path = format!("/user/{author}/submitted.json?&include_over_18=on&raw_json=1");
+				if let Ok((posts, _)) = Post::fetch(&path, false).await {
+					if posts.iter().any(|post| post.flags.nsfw) {
+						return;
+					}
+				}
+			}
+			panic!("no NSFW post on the user pages of {} r/gonewild posters", authors.len());
 		});
 	}
 

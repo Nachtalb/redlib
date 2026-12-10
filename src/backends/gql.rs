@@ -1046,18 +1046,33 @@ fn profile_variables(path: &str, after: Option<&str>) -> Value {
 	variables
 }
 
+/// `query` for a user page. Logged out, Reddit leaves a user's NSFW posts and
+/// comments out without saying so, so a visitor who wants them asks as a session.
+async fn profile_query(path: &str, operation: &str, hash: &str, variables: &Value) -> Result<Value, String> {
+	if param(path, "include_over_18").is_some() {
+		if let Some((_, token)) = super::cookied_json::next_token().await {
+			match query_as(operation, hash, variables, Some(&token)).await {
+				Ok(response) => return Ok(response),
+				Err(e) => warn!("{operation} failed with a session, asking logged out: {e}"),
+			}
+		}
+	}
+	query(operation, hash, variables).await
+}
+
 async fn user_posts(path: &str, name: &str, cursor: Option<&str>) -> Result<Value, String> {
 	let mut variables = profile_variables(path, cursor);
 	variables["username"] = name.into();
 	variables["includeSubredditInPosts"] = true.into();
-	feed("UserSubmittedPosts", USER_POSTS_HASH, variables, "/postFeed/posts").await
+	let response = profile_query(path, "UserSubmittedPosts", USER_POSTS_HASH, &variables).await?;
+	feed_listing(&response, "UserSubmittedPosts", "/postFeed/posts")
 }
 
 /// The comments come without their content; `LiveCommentsByIds` fills it in.
 async fn user_comments(path: &str, name: &str, cursor: Option<&str>) -> Result<Value, String> {
 	let mut variables = profile_variables(path, cursor);
 	variables["name"] = name.into();
-	let response = query("SubmittedComments", USER_COMMENTS_HASH, &variables).await?;
+	let response = profile_query(path, "SubmittedComments", USER_COMMENTS_HASH, &variables).await?;
 	let connection = &response["data"]["redditorInfoByName"]["comments"];
 	let ids: Vec<&str> = connection["edges"]
 		.as_array()
@@ -1065,7 +1080,8 @@ async fn user_comments(path: &str, name: &str, cursor: Option<&str>) -> Result<V
 		.flatten()
 		.filter_map(|edge| edge["node"]["id"].as_str())
 		.collect();
-	let full = query(
+	let full = profile_query(
+		path,
 		"LiveCommentsByIds",
 		COMMENTS_BY_IDS_HASH,
 		&json_value!({ "ids": ids, "includePremiumAvatarTreatment": false }),
