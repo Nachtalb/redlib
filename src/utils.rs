@@ -2504,6 +2504,10 @@ mod tests {
 
 	#[test]
 	fn test_fetching_subreddit_quarantined() {
+		// Reddit only serves gated subreddits to a session
+		if crate::client::session_cookies().is_empty() {
+			return;
+		}
 		crate::client::block_on_shared(async {
 			let subreddit = Post::fetch("/r/drugs", true).await;
 			assert!(subreddit.is_ok());
