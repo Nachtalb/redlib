@@ -231,16 +231,33 @@ fn configured_order(kind: Kind) -> Order {
 
 static RANKINGS: LazyLock<Vec<Mutex<Ranking>>> = LazyLock::new(|| {
 	let now = Instant::now();
-	Kind::ALL.map(|kind| Mutex::new(Ranking::new(configured_order(kind), now))).into()
+	let mut rankings: Vec<_> = Kind::ALL.map(|kind| Mutex::new(Ranking::new(configured_order(kind), now))).into();
+	rankings.push(Mutex::new(Ranking::new(configured_order(Kind::Listing), now)));
+	rankings
 });
+
+/// Where `RANKINGS` keeps the ranking for a listing's New and Rising.
+const NEW_RISING: usize = Kind::ALL.len();
 
 fn ranking(kind: Kind) -> MutexGuard<'static, Ranking> {
 	RANKINGS[kind as usize].lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The order backends are tried in for `kind` right now.
-fn order(kind: Kind) -> Order {
-	ranking(kind).order(Instant::now())
+/// Whether `path` is a listing's New or Rising. Other backends serve these
+/// than a listing's other sorts, so they are ranked apart: what works for
+/// New says nothing about Hot.
+fn new_or_rising(path: &str) -> bool {
+	let route = path.split('?').next().unwrap_or_default().trim_end_matches(".json");
+	Kind::of(path) == Kind::Listing && (route.ends_with("/new") || route.ends_with("/rising"))
+}
+
+/// The ranking that decides the backend order for `path`.
+fn ranking_of(path: &str) -> MutexGuard<'static, Ranking> {
+	if new_or_rising(path) {
+		RANKINGS[NEW_RISING].lock().unwrap_or_else(PoisonError::into_inner)
+	} else {
+		ranking(Kind::of(path))
+	}
 }
 
 fn usable(kind: Kind, backend: &dyn Backend) -> bool {
@@ -255,20 +272,23 @@ pub fn log_orders() {
 	}
 }
 
-/// Each kind with its usable backends in their current order and their
+/// Each ranking with its usable backends in their current order and their
 /// scores, like `gql 0.92, json 0.40`.
 pub fn status() -> Vec<(&'static str, String)> {
 	let now = Instant::now();
-	Kind::ALL
-		.iter()
-		.map(|&kind| {
-			let scores: Vec<String> = ranking(kind)
+	let rankings = Kind::ALL.iter().map(|&kind| (kind.name(), kind, kind as usize));
+	rankings
+		.chain([("listing (new, rising)", Kind::Listing, NEW_RISING)])
+		.map(|(name, kind, index)| {
+			let scores: Vec<String> = RANKINGS[index]
+				.lock()
+				.unwrap_or_else(PoisonError::into_inner)
 				.scores(now)
 				.into_iter()
 				.filter(|(name, _)| BACKENDS.iter().any(|b| b.name() == *name && usable(kind, *b)))
 				.map(|(name, score)| format!("{name} {score:.2}"))
 				.collect();
-			(kind.name(), scores.join(", "))
+			(name, scores.join(", "))
 		})
 		.collect()
 }
@@ -354,7 +374,7 @@ async fn fetch_fresh(path: String, quarantine: bool) -> Result<(Value, &'static 
 	let backends: Order = match cursor_owner(&path).filter(|_| kind == Kind::Comments) {
 		Some(owner) => BACKENDS.iter().copied().filter(|backend| backend.name() == owner).collect(),
 		None => {
-			let mut order = order(kind);
+			let mut order = ranking_of(&path).order(Instant::now());
 			if region(&path).is_some() {
 				order.sort_by_key(|backend| backend.name() != "json");
 			}
@@ -369,7 +389,7 @@ async fn fetch_fresh(path: String, quarantine: bool) -> Result<(Value, &'static 
 		let empty_answer = matches!(&result, Ok(json) if kind == Kind::Listing && empty_listing(json));
 		if !empty_answer {
 			if let Some(outcome) = outcome(&result, quarantine && backend.logged_in()) {
-				ranking(kind).record(backend.name(), outcome, Instant::now());
+				ranking_of(&path).record(backend.name(), outcome, Instant::now());
 			}
 		}
 		let error = match result {
@@ -542,6 +562,45 @@ mod tests {
 	}
 
 	#[test]
+	fn test_new_and_rising_are_ranked_apart() {
+		for path in [
+			"/r/rust/new.json?&raw_json=1",
+			"/r/rust/rising.json",
+			"/r/rust%2Blinux/new.json?after=t3_x",
+			"/r/popular/rising.json",
+		] {
+			assert!(new_or_rising(path), "{path}");
+		}
+		for path in [
+			"/r/rust/hot.json",
+			"/r/rust/top.json?t=week",
+			"/r/new/hot.json",
+			"/r/all/new.json",
+			"/user/new/submitted.json",
+			"/r/rust/search.json?q=new&sort=new",
+		] {
+			assert!(!new_or_rising(path), "{path}");
+		}
+		assert_eq!(RANKINGS.len(), NEW_RISING + 1);
+	}
+
+	#[test]
+	fn test_new_does_not_share_the_ranking_of_hot() {
+		let of = |path: &str| std::ptr::from_ref::<Ranking>(&ranking_of(path));
+		assert_eq!(of("/r/rust/hot.json"), of("/r/rust/top.json?t=week"));
+		assert_eq!(of("/r/rust/new.json"), of("/r/rust%2Blinux/rising.json"));
+		assert_ne!(of("/r/rust/hot.json"), of("/r/rust/new.json"));
+	}
+
+	#[test]
+	fn test_json_does_not_ask_reddit_for_new_or_rising() {
+		for path in ["/r/rust/new.json?&raw_json=1", "/r/rust%2Blinux/rising.json"] {
+			let answer = crate::client::block_on_shared(BACKENDS.iter().find(|b| b.name() == "json").unwrap().fetch(path, false));
+			assert!(matches!(answer, Err(Failure::Unsupported)), "{path}");
+		}
+	}
+
+	#[test]
 	fn test_subreddit_of() {
 		assert_eq!(subreddit_of("/r/opiates/hot.json?raw_json=1"), Some("opiates"));
 		assert_eq!(subreddit_of("/r/drugs.json"), Some("drugs"));
@@ -625,37 +684,37 @@ mod tests {
 	#[test]
 	#[sealed_test]
 	fn test_default_order() {
-		assert_eq!(names(&order(Kind::Comments)), ["gql", "cookied-json", "scraped", "json"]);
-		assert_eq!(names(&order(Kind::Listing)), ["json", "gql", "scraped", "cookied-json"]);
-		assert_eq!(names(&order(Kind::Wiki)), ["gql", "cookied-json"]);
-		assert_eq!(names(&order(Kind::All)), ["json", "cookied-json"]);
+		assert_eq!(names(&ranking(Kind::Comments).order(Instant::now())), ["gql", "cookied-json", "scraped", "json"]);
+		assert_eq!(names(&ranking(Kind::Listing).order(Instant::now())), ["json", "gql", "scraped", "cookied-json"]);
+		assert_eq!(names(&ranking(Kind::Wiki).order(Instant::now())), ["gql", "cookied-json"]);
+		assert_eq!(names(&ranking(Kind::All).order(Instant::now())), ["json", "cookied-json"]);
 	}
 
 	#[test]
 	#[sealed_test(env = [("REDLIB_ENDPOINTS", "json, cookied-json"), ("REDLIB_ENDPOINTS_COMMENTS", "scraped,gql")])]
 	fn test_configured_order() {
-		assert_eq!(names(&order(Kind::Comments)), ["scraped", "gql"]);
-		assert_eq!(names(&order(Kind::User)), ["json", "cookied-json"]);
+		assert_eq!(names(&ranking(Kind::Comments).order(Instant::now())), ["scraped", "gql"]);
+		assert_eq!(names(&ranking(Kind::User).order(Instant::now())), ["json", "cookied-json"]);
 	}
 
 	#[test]
 	#[sealed_test(env = [("REDLIB_ENDPOINTS", ""), ("REDLIB_ENDPOINTS_LISTING", "gql")])]
 	fn test_empty_setting_means_unset() {
-		assert_eq!(names(&order(Kind::Wiki)), ["gql", "cookied-json"]);
-		assert_eq!(names(&order(Kind::Listing)), ["gql"]);
+		assert_eq!(names(&ranking(Kind::Wiki).order(Instant::now())), ["gql", "cookied-json"]);
+		assert_eq!(names(&ranking(Kind::Listing).order(Instant::now())), ["gql"]);
 	}
 
 	#[test]
 	#[sealed_test(env = [("REDLIB_ENDPOINTS_USER", "nonsense")])]
 	fn test_unusable_order_falls_back_to_the_default() {
-		assert_eq!(names(&order(Kind::User)), ["gql", "cookied-json"]);
+		assert_eq!(names(&ranking(Kind::User).order(Instant::now())), ["gql", "cookied-json"]);
 	}
 
 	#[test]
 	#[sealed_test]
 	fn test_order_from_config_file() {
 		std::fs::write("redlib.toml", "REDLIB_ENDPOINTS_SEARCH = \"json\"").unwrap();
-		assert_eq!(names(&order(Kind::Search)), ["json"]);
+		assert_eq!(names(&ranking(Kind::Search).order(Instant::now())), ["json"]);
 	}
 
 	#[test]
