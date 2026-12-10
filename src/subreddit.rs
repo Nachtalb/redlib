@@ -275,14 +275,25 @@ pub async fn problem_of(sub: &str) -> Option<Problem> {
 /// wiki page): the subreddit's own message when Redlib can't open that either.
 pub async fn error_in(req: Request<Body>, msg: &str) -> Result<Response<Body>, String> {
 	let (text, path) = msg.split_once(" | ").unwrap_or((msg, ""));
-	let sub = req.param("sub").unwrap_or_default();
 	let vague = matches!(Problem::of(text), None | Some(Problem::Refused | Problem::SessionRequired));
+	let sub = match (req.param("sub"), req.param("id")) {
+		(Some(sub), _) => sub,
+		(None, Some(id)) if vague && req.uri().path().starts_with("/comments/") => short_link_sub(&id).await.unwrap_or_default(),
+		_ => String::new(),
+	};
 	if vague {
 		if let Some(found) = problem_of(&sub).await {
 			return problem_error(req, found, Some(&sub), path).await;
 		}
 	}
 	error(req, msg).await
+}
+
+/// The subreddit of the post `id`, which a short link (`/comments/<id>`)
+/// doesn't name: Reddit redirects the link to the post's full path.
+async fn short_link_sub(id: &str) -> Option<String> {
+	let path = crate::client::canonical_path(format!("/comments/{id}"), 3).await.ok()??;
+	crate::backends::subreddit_of(&path).map(str::to_string)
 }
 
 // Join items in chunks of 4000 bytes in length for cookies
@@ -1013,6 +1024,16 @@ mod tests {
 				left_out("rust+edgy+aaa+thisdoesnotexist12345xyz+lounge+gonewild+drugs").await,
 				["edgy", "aaa", "thisdoesnotexist12345xyz", "lounge"]
 			);
+		});
+	}
+
+	#[test]
+	fn test_short_link_sub_finds_the_subreddit_of_an_nsfw_post() {
+		crate::client::block_on_shared(async {
+			let (posts, _) = Post::fetch("/r/gonewild/hot.json?&raw_json=1", false).await.expect("r/gonewild");
+			// Logged out, Reddit sends an empty listing on the days it hides NSFW subreddits
+			let Some(post) = posts.first() else { return };
+			assert_eq!(short_link_sub(&post.id).await.map(|sub| sub.to_lowercase()).as_deref(), Some("gonewild"));
 		});
 	}
 }
