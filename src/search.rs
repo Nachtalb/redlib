@@ -246,7 +246,7 @@ pub async fn find(req: Request<Body>) -> Result<Response<Body>, String> {
 		Ok((mut posts, after)) => {
 			// Reddit answers a search inside a subreddit it hides with no results
 			let sub = req.param("sub").unwrap_or_default();
-			if posts.is_empty() {
+			if posts.is_empty() && !params.restrict_sr.is_empty() {
 				if let Some(found) = problem_of(&sub).await {
 					return problem_error(req, found, Some(&sub), &posts_path).await;
 				}
