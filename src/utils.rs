@@ -381,8 +381,8 @@ impl Post {
 		Self::fetch_from(path, quarantine).await.map(|(posts, after, _)| (posts, after))
 	}
 
-	/// `fetch`, with whether Reddit listed posts on the page that it then didn't hand out.
-	pub async fn fetch_from(path: &str, quarantine: bool) -> Result<(Vec<Self>, String, bool), String> {
+	/// `fetch`, with what Reddit may have left out.
+	pub async fn fetch_from(path: &str, quarantine: bool) -> Result<(Vec<Self>, String, LeftOut), String> {
 		let res = json(path.to_string(), quarantine).await?;
 
 		// Fetch the list of posts from the JSON response
@@ -487,7 +487,10 @@ impl Post {
 		Ok((
 			posts,
 			res["data"]["after"].as_str().unwrap_or_default().to_string(),
-			res["data"]["dropped"].as_u64().unwrap_or_default() > 0,
+			LeftOut {
+				dropped: res["data"]["dropped"].as_u64().unwrap_or_default() > 0,
+				logged_out: res["data"]["logged_out"] == true,
+			},
 		))
 	}
 }
@@ -1825,10 +1828,28 @@ pub fn nsfw_query(req: &Request<Body>) -> &'static str {
 	}
 }
 
-/// Whether Reddit left NSFW items out of a search or user page: the visitor
-/// wants them, but Reddit only gives them to a session and the instance has none.
-pub fn nsfw_missing(req: &Request<Body>) -> bool {
-	!nsfw_query(req).is_empty() && crate::client::session_cookies().is_empty()
+/// What Reddit may have left out of a listing.
+#[derive(Clone, Copy, Default)]
+pub struct LeftOut {
+	/// It listed posts on the page that it then didn't hand out.
+	pub dropped: bool,
+	/// It was asked logged out for a visitor who wants NSFW items.
+	pub logged_out: bool,
+}
+
+/// Why Reddit left NSFW items out of a search or user page, if it did: the
+/// visitor wants them, but Reddit only gives them to a session, and the
+/// instance has none or its session didn't get an answer (`logged_out`).
+pub fn nsfw_missing(req: &Request<Body>, logged_out: bool) -> Option<Problem> {
+	missing_problem(!nsfw_query(req).is_empty(), !crate::client::session_cookies().is_empty(), logged_out)
+}
+
+fn missing_problem(wants_nsfw: bool, has_session: bool, logged_out: bool) -> Option<Problem> {
+	match (wants_nsfw, has_session, logged_out) {
+		(false, ..) | (true, true, false) => None,
+		(true, false, _) => Some(Problem::NsfwMissing),
+		(true, true, true) => Some(Problem::NsfwSessionFailed),
+	}
 }
 
 /// Returns true if the config/env variable `REDLIB_SFW_ONLY` carries the
@@ -2131,6 +2152,21 @@ fn page_feed_url(url: &str, front_page: &str, subscriptions: &[String], post_sor
 /// Converts listing posts to feed items. NSFW items are dropped on SFW-only instances.
 pub fn build_rss_items(posts: &[Post]) -> Vec<Item> {
 	posts.iter().filter(|post| !(sfw_only() && post.nsfw)).map(build_rss_item).collect()
+}
+
+/// The feed items of `posts`, led by an item that names `missing`: a feed has
+/// no other place for the notice a page shows.
+pub fn build_rss_items_with_notice(posts: &[Post], missing: Option<Problem>) -> Vec<Item> {
+	let notice = missing.map(|problem| Item {
+		title: Some(problem.message(None)),
+		link: Some(problem.help_url()),
+		guid: Some(Guid {
+			value: problem.help_url(),
+			permalink: true,
+		}),
+		..Default::default()
+	});
+	notice.into_iter().chain(build_rss_items(posts)).collect()
 }
 
 /// Serializes a feed into an HTTP response.
@@ -3091,7 +3127,22 @@ How`s your monitor by the way? Any IPS bleed whatsoever? I either got lucky or t
 	#[test]
 	fn test_nsfw_missing_needs_show_nsfw_and_no_session() {
 		let with = |cookie: &str| hyper::Request::builder().header("Cookie", cookie).body(crate::body::Body::from("")).unwrap();
-		assert!(!super::nsfw_missing(&with("show_nsfw=off")));
-		assert_eq!(super::nsfw_missing(&with("show_nsfw=on")), crate::client::session_cookies().is_empty());
+		assert_eq!(super::nsfw_missing(&with("show_nsfw=off"), true), None);
+		assert_eq!(super::nsfw_missing(&with("show_nsfw=on"), false).is_some(), crate::client::session_cookies().is_empty());
+		assert_eq!(super::missing_problem(true, false, false), Some(super::Problem::NsfwMissing));
+		assert_eq!(super::missing_problem(true, false, true), Some(super::Problem::NsfwMissing));
+		assert_eq!(super::missing_problem(true, true, true), Some(super::Problem::NsfwSessionFailed));
+		assert_eq!(super::missing_problem(true, true, false), None);
+		assert_eq!(super::missing_problem(false, true, true), None);
+	}
+
+	#[test]
+	fn test_rss_notice_leads_the_feed_once() {
+		let items = super::build_rss_items_with_notice(&[], Some(super::Problem::NsfwMissing));
+		assert_eq!(items.len(), 1);
+		assert_eq!(items[0].title(), Some("NSFW posts are missing because this instance has no Reddit session"));
+		assert!(items[0].link().is_some_and(|link| link.ends_with("ERRORS.md#nsfw-posts-missing")));
+		assert_eq!(items[0].guid().map(rss::Guid::value), items[0].link());
+		assert!(super::build_rss_items_with_notice(&[], None).is_empty());
 	}
 }

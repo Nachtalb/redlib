@@ -909,6 +909,7 @@ async fn search(path: &str, sub: Option<&str>, pane: &str) -> Result<Value, Stri
 			.ok(),
 		None => None,
 	};
+	let mut logged_out = as_session.is_none();
 	let mut response = match as_session {
 		Some(response) => response,
 		None => query("DynamicSearch", DYNAMIC_SEARCH_HASH, &variables).await?,
@@ -927,6 +928,7 @@ async fn search(path: &str, sub: Option<&str>, pane: &str) -> Result<Value, Stri
 				if opt_in_if_quarantined(sub, &label, &token).await || !asked {
 					if let Ok(retried) = query_as("DynamicSearch", DYNAMIC_SEARCH_HASH, &variables, Some(&token)).await {
 						response = retried;
+						logged_out = false;
 					}
 				}
 			}
@@ -936,11 +938,13 @@ async fn search(path: &str, sub: Option<&str>, pane: &str) -> Result<Value, Stri
 	if let Some(children) = listing["data"]["children"].as_array_mut() {
 		if param(path, "include_over_18").is_none() {
 			children.retain(|child| child["data"]["over_18"] != true);
+			logged_out = false;
 		}
 		if let Some(limit) = param(path, "limit").and_then(|l| l.parse().ok()) {
 			children.truncate(limit);
 		}
 	}
+	listing["data"]["logged_out"] = logged_out.into();
 	Ok(listing)
 }
 
@@ -1063,8 +1067,20 @@ async fn profile_query(path: &str, operation: &str, hash: &str, variables: &Valu
 				Err(e) => warn!("{operation} failed with a session, asking logged out: {e}"),
 			}
 		}
+		let mut response = query(operation, hash, variables).await?;
+		response["logged_out"] = true.into();
+		return Ok(response);
 	}
 	query(operation, hash, variables).await
+}
+
+/// Passes on to `listing` that `response` was asked for logged out for a
+/// visitor who wants NSFW items.
+fn note_logged_out(mut listing: Value, response: &Value) -> Value {
+	if response["logged_out"] == true {
+		listing["data"]["logged_out"] = true.into();
+	}
+	listing
 }
 
 async fn user_posts(path: &str, name: &str, cursor: Option<&str>) -> Result<Value, String> {
@@ -1072,7 +1088,7 @@ async fn user_posts(path: &str, name: &str, cursor: Option<&str>) -> Result<Valu
 	variables["username"] = name.into();
 	variables["includeSubredditInPosts"] = true.into();
 	let response = profile_query(path, "UserSubmittedPosts", USER_POSTS_HASH, &variables).await?;
-	feed_listing(&response, "UserSubmittedPosts", "/postFeed/posts")
+	Ok(note_logged_out(feed_listing(&response, "UserSubmittedPosts", "/postFeed/posts")?, &response))
 }
 
 /// The comments come without their content; `LiveCommentsByIds` fills it in.
@@ -1095,7 +1111,8 @@ async fn user_comments(path: &str, name: &str, cursor: Option<&str>) -> Result<V
 	)
 	.await?;
 	let children = user_comment_items(connection, &full["data"]["commentsByIds"]);
-	Ok(json_value!({ "kind": "Listing", "data": { "after": after(connection), "children": children } }))
+	let listing = json_value!({ "kind": "Listing", "data": { "after": after(connection), "children": children } });
+	Ok(note_logged_out(listing, &response))
 }
 
 /// JSON API comments of a user, from their `SubmittedComments` previews and full `LiveCommentsByIds` comments.
@@ -1168,7 +1185,8 @@ fn merge_overview(posts: &Value, comments: &Value, post_after: &str, comment_aft
 	}
 	children.sort_by(|a, b| created(b).total_cmp(&created(a)));
 	let after = next.iter().any(|a| *a != "-").then(|| next.join(","));
-	json_value!({ "kind": "Listing", "data": { "after": after, "children": children } })
+	let logged_out = sides.iter().any(|(listing, _)| listing["data"]["logged_out"] == true);
+	json_value!({ "kind": "Listing", "data": { "after": after, "children": children, "logged_out": logged_out } })
 }
 
 /// The MP4 to play without HLS. The muxed MP4 or the download has sound,
@@ -1939,5 +1957,15 @@ mod tests {
 		assert!(!hidden(&json_value!({ "__typename": "UnavailableSubreddit", "forbiddenReason": "BANNED" })));
 		assert!(!hidden(&json_value!({ "__typename": "Subreddit", "name": "rust" })));
 		assert!(!hidden(&Value::Null));
+	}
+
+	#[test]
+	fn test_a_logged_out_answer_is_passed_on_to_the_listing() {
+		let listing = || json_value!({ "kind": "Listing", "data": { "children": [] } });
+		let asked_logged_out = note_logged_out(listing(), &json_value!({ "logged_out": true }));
+		assert_eq!(asked_logged_out["data"]["logged_out"], true);
+		assert!(note_logged_out(listing(), &json_value!({})).pointer("/data/logged_out").is_none());
+		assert_eq!(merge_overview(&asked_logged_out, &listing(), "", "")["data"]["logged_out"], true);
+		assert_eq!(merge_overview(&listing(), &listing(), "", "")["data"]["logged_out"], false);
 	}
 }

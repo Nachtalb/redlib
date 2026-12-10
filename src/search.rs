@@ -122,7 +122,7 @@ struct SearchTemplate {
 	/// Whether all posts were hidden because they are NSFW (and user has disabled show NSFW)
 	all_posts_hidden_nsfw: bool,
 	no_posts: bool,
-	nsfw_missing: bool,
+	nsfw_missing: Option<crate::errors::Problem>,
 }
 
 /// Regex matched against search queries to determine if they are reddit urls.
@@ -191,7 +191,7 @@ pub async fn find(req: Request<Body>) -> Result<Response<Body>, String> {
 		all_posts_filtered: false,
 		all_posts_hidden_nsfw: false,
 		no_posts: false,
-		nsfw_missing: utils::nsfw_missing(&req),
+		nsfw_missing: utils::nsfw_missing(&req, false),
 		sub,
 	};
 
@@ -240,8 +240,8 @@ pub async fn find(req: Request<Body>) -> Result<Response<Body>, String> {
 		encode(&params.restrict_sr),
 		encode(&after)
 	);
-	match Post::fetch(&posts_path, false).await {
-		Ok((mut posts, after)) => {
+	match Post::fetch_from(&posts_path, false).await {
+		Ok((mut posts, after, left_out)) => {
 			// Reddit answers a search inside a subreddit it hides with no results
 			let sub = req.param("sub").unwrap_or_default();
 			if posts.is_empty() && !params.restrict_sr.is_empty() {
@@ -258,7 +258,7 @@ pub async fn find(req: Request<Body>) -> Result<Response<Body>, String> {
 			page.all_posts_hidden_nsfw = !page.no_posts && (posts.iter().all(|p| p.flags.nsfw) && setting(&req, "show_nsfw") != "on");
 			page.all_posts_filtered = all_posts_filtered;
 			// An NSFW result shows Reddit isn't withholding them
-			page.nsfw_missing &= !posts.iter().any(|p| p.flags.nsfw);
+			page.nsfw_missing = utils::nsfw_missing(&req, left_out.logged_out).filter(|_| !posts.iter().any(|p| p.flags.nsfw));
 			page.posts = posts;
 			page.params.after = encode(&after);
 			Ok(template(&page))
@@ -291,7 +291,8 @@ pub async fn rss(req: Request<Body>) -> Result<Response<Body>, String> {
 		return error(req, "Only post searches have feeds").await;
 	}
 
-	let (posts, _) = Post::fetch(&path, false).await?;
+	let (posts, _, left_out) = Post::fetch_from(&path, false).await?;
+	let missing = utils::nsfw_missing(&req, left_out.logged_out).filter(|_| !posts.iter().any(|p| p.flags.nsfw));
 
 	let title = match req.param("sub") {
 		Some(sub) if param(&path, "restrict_sr").is_some() => format!("Search results for \"{query}\" in r/{sub}"),
@@ -300,7 +301,7 @@ pub async fn rss(req: Request<Body>) -> Result<Response<Body>, String> {
 	let channel = ChannelBuilder::default()
 		.title(title)
 		.link(utils::rss_page_link(&req))
-		.items(utils::build_rss_items(&posts))
+		.items(utils::build_rss_items_with_notice(&posts, missing))
 		.build();
 
 	Ok(utils::rss_response(&channel))
@@ -404,7 +405,7 @@ mod tests {
 			all_posts_filtered: false,
 			all_posts_hidden_nsfw: false,
 			no_posts: false,
-			nsfw_missing: false,
+			nsfw_missing: None,
 			sub: if restrict_sr.is_empty() { String::new() } else { "rust".to_string() },
 		}
 	}
@@ -496,9 +497,22 @@ mod tests {
 	fn test_nsfw_missing_banner_links_its_help_entry() {
 		let mut results = page("posts", "relevance", "");
 		assert!(!results.render().unwrap().contains("NSFW posts are missing"));
-		results.nsfw_missing = true;
-		let html = results.render().unwrap();
-		assert!(html.contains("NSFW posts are missing because this instance has no Reddit session"), "{html}");
-		assert!(html.contains("ERRORS.md#nsfw-posts-missing"), "{html}");
+		for (problem, message, anchor) in [
+			(
+				crate::errors::Problem::NsfwMissing,
+				"NSFW posts are missing because this instance has no Reddit session",
+				"ERRORS.md#nsfw-posts-missing\"",
+			),
+			(
+				crate::errors::Problem::NsfwSessionFailed,
+				"NSFW posts are missing because this instance&#39;s Reddit session failed",
+				"ERRORS.md#nsfw-session-failed\"",
+			),
+		] {
+			results.nsfw_missing = Some(problem);
+			let html = results.render().unwrap();
+			assert!(html.contains(message), "{html}");
+			assert!(html.contains(anchor), "{html}");
+		}
 	}
 }

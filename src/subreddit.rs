@@ -3,8 +3,9 @@
 use crate::body::Body;
 use crate::errors::Problem;
 use crate::utils::{
-	build_rss_items, catch_random, clean_url, enable_rss, error, filter_posts, format_num, format_url, get_filters, info, nsfw_landing, param, problem_error, redirect,
-	rewrite_urls, rss_page_link, rss_page_path, rss_response, setting, should_be_nsfw_gated, template, val, Link, Post, Preferences, Subreddit, Widget, RSS_LISTING_SORTS,
+	build_rss_items_with_notice, catch_random, clean_url, enable_rss, error, filter_posts, format_num, format_url, get_filters, info, nsfw_landing, param, problem_error,
+	redirect, rewrite_urls, rss_page_link, rss_page_path, rss_response, setting, should_be_nsfw_gated, template, val, Link, Post, Preferences, Subreddit, Widget,
+	RSS_LISTING_SORTS,
 };
 use crate::{backends::json, server::RequestExt, server::ResponseExt};
 use askama::Template;
@@ -32,7 +33,7 @@ struct SubredditTemplate {
 	/// Whether all posts were hidden because they are NSFW (and user has disabled show NSFW)
 	all_posts_hidden_nsfw: bool,
 	no_posts: bool,
-	nsfw_missing: bool,
+	nsfw_missing: Option<Problem>,
 }
 
 #[derive(Template)]
@@ -161,7 +162,7 @@ pub async fn community(req: Request<Body>) -> Result<Response<Body>, String> {
 			all_posts_filtered: false,
 			all_posts_hidden_nsfw: false,
 			no_posts: false,
-			nsfw_missing: false,
+			nsfw_missing: None,
 		}))
 	} else {
 		let asked = format!("/r/{sub_name}/{sort}");
@@ -182,7 +183,7 @@ pub async fn community(req: Request<Body>) -> Result<Response<Body>, String> {
 			Ok((posts, ..)) if hidden_empty_listing(sub.nsfw, posts.is_empty(), &path, !crate::client::session_cookies().is_empty()) => {
 				problem_error(req, Problem::Nsfw, Some(&sub_name), &asked).await
 			}
-			Ok((mut posts, after, dropped)) => {
+			Ok((mut posts, after, left_out)) => {
 				let clean_urls = setting(&req, "clean_urls");
 				if clean_urls == "on".to_owned() {
 					posts.iter_mut().for_each(|post| post.media.url = clean_url(post.media.url.clone()));
@@ -194,7 +195,7 @@ pub async fn community(req: Request<Body>) -> Result<Response<Body>, String> {
 					posts.sort_by_key(|post| std::cmp::Reverse(post.created_ts));
 					posts.sort_by_key(|post| std::cmp::Reverse(post.flags.stickied));
 				}
-				let nsfw_missing = dropped && crate::utils::nsfw_missing(&req);
+				let nsfw_missing = crate::utils::nsfw_missing(&req, false).filter(|_| left_out.dropped);
 				Ok(template(&SubredditTemplate {
 					sub,
 					posts,
@@ -825,14 +826,15 @@ pub async fn rss(req: Request<Body>) -> Result<Response<Body>, String> {
 		params.push_str(&format!("&geo_filter={}", Preferences::new(&req).geo_filter));
 	}
 	let path = format!("/r/{}/{sort}.json?{}{params}", sub.replace('+', "%2B"), req.uri().query().unwrap_or_default());
-	let posts = match Post::fetch(&path, false).await {
+	let (posts, left_out) = match Post::fetch_from(&path, false).await {
 		// Reddit answers a logged-out request for an NSFW subreddit with an empty listing
-		Ok((posts, _)) if hidden_empty_listing(subreddit.nsfw, posts.is_empty(), &path, !crate::client::session_cookies().is_empty()) => {
+		Ok((posts, ..)) if hidden_empty_listing(subreddit.nsfw, posts.is_empty(), &path, !crate::client::session_cookies().is_empty()) => {
 			return problem_error(req, Problem::Nsfw, Some(&sub), &format!("/r/{sub}/{sort}")).await
 		}
-		Ok((posts, _)) => posts,
+		Ok((posts, _, left_out)) => (posts, left_out),
 		Err(msg) => return error_in(req, &msg).await,
 	};
+	let missing = crate::utils::nsfw_missing(&req, false).filter(|_| left_out.dropped);
 
 	let title = match sort.as_str() {
 		"comments" => format!("Comments in {}", subreddit.title),
@@ -842,7 +844,7 @@ pub async fn rss(req: Request<Body>) -> Result<Response<Body>, String> {
 		.title(title)
 		.description(&subreddit.description)
 		.link(rss_page_link(&req))
-		.items(build_rss_items(&posts))
+		.items(build_rss_items_with_notice(&posts, missing))
 		.build();
 
 	Ok(rss_response(&channel))

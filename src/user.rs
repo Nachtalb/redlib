@@ -2,8 +2,8 @@
 use crate::body::Body;
 use crate::errors::Problem;
 use crate::utils::{
-	build_rss_items, enable_rss, error, filter_posts, format_url, get_filters, nsfw_landing, nsfw_missing, nsfw_query, param, problem_error, rss_page_link, rss_response,
-	setting, should_be_nsfw_gated, template, Post, Preferences, User, RSS_USER_LISTINGS,
+	build_rss_items_with_notice, enable_rss, error, filter_posts, format_url, get_filters, nsfw_landing, nsfw_missing, nsfw_query, param, problem_error, rss_page_link,
+	rss_response, setting, should_be_nsfw_gated, template, Post, Preferences, User, RSS_USER_LISTINGS,
 };
 use crate::{backends::json, server::RequestExt};
 use askama::Template;
@@ -32,7 +32,7 @@ struct UserTemplate {
 	/// Whether all posts were hidden because they are NSFW (and user has disabled show NSFW)
 	all_posts_hidden_nsfw: bool,
 	no_posts: bool,
-	nsfw_missing: bool,
+	nsfw_missing: Option<crate::errors::Problem>,
 }
 
 // FUNCTIONS
@@ -86,17 +86,17 @@ pub async fn profile(req: Request<Body>) -> Result<Response<Body>, String> {
 			all_posts_filtered: false,
 			all_posts_hidden_nsfw: false,
 			no_posts: false,
-			nsfw_missing: false,
+			nsfw_missing: None,
 		}))
 	} else {
 		// Request user posts/comments from Reddit
-		match Post::fetch(&path, false).await {
-			Ok((mut posts, after)) => {
+		match Post::fetch_from(&path, false).await {
+			Ok((mut posts, after, left_out)) => {
 				let (_, all_posts_filtered) = filter_posts(&mut posts, &filters);
 				let no_posts = posts.is_empty();
 				let all_posts_hidden_nsfw = !no_posts && (posts.iter().all(|p| p.flags.nsfw) && setting(&req, "show_nsfw") != "on");
 				// An NSFW item in the result shows Reddit isn't withholding them
-				let missing = nsfw_missing(&req) && !posts.iter().any(|p| p.flags.nsfw);
+				let missing = nsfw_missing(&req, left_out.logged_out).filter(|_| !posts.iter().any(|p| p.flags.nsfw));
 				Ok(template(&UserTemplate {
 					user,
 					posts,
@@ -171,10 +171,11 @@ pub async fn rss(req: Request<Body>) -> Result<Response<Body>, String> {
 	let about = user(&user_str).await;
 	let about_error = about.as_ref().err().cloned();
 	let user_obj = about.unwrap_or_default();
-	let posts = match Post::fetch(&path, false).await {
-		Ok((posts, _)) => posts,
+	let (posts, left_out) = match Post::fetch_from(&path, false).await {
+		Ok((posts, _, left_out)) => (posts, left_out),
 		Err(msg) => return listing_error(req, &user_str, about_error.as_deref(), &msg).await,
 	};
+	let missing = nsfw_missing(&req, left_out.logged_out).filter(|_| !posts.iter().any(|p| p.flags.nsfw));
 
 	let title = match listing.as_str() {
 		"submitted" => format!("Posts by u/{user_str}"),
@@ -185,7 +186,7 @@ pub async fn rss(req: Request<Body>) -> Result<Response<Body>, String> {
 		.title(title)
 		.description(user_obj.description)
 		.link(rss_page_link(&req))
-		.items(build_rss_items(&posts))
+		.items(build_rss_items_with_notice(&posts, missing))
 		.build();
 
 	Ok(rss_response(&channel))
