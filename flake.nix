@@ -74,6 +74,15 @@
 
           CARGO_BUILD_TARGET = "x86_64-unknown-linux-musl";
           CARGO_BUILD_RUSTFLAGS = "-C target-feature=+crt-static -L ${pkgs.pkgsMusl.gcc.cc}/lib";
+
+          meta = {
+            mainProgram = "redlib";
+            description = "Private front-end for Reddit";
+            homepage = "https://github.com/Nachtalb/redlib";
+            license = lib.licenses.agpl3Only;
+            platforms = lib.platforms.all;
+          };
+
         };
       in
       {
