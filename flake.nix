@@ -15,7 +15,7 @@
   };
 
   outputs = { nixpkgs, crane, flake-utils, rust-overlay, ... }:
-    flake-utils.lib.eachSystem [ "x86_64-linux" ] (system:
+    flake-utils.lib.eachSystem [ "x86_64-linux" "aarch64-linux" ] (system:
       let
         pkgs = import nixpkgs {
           inherit system;
@@ -24,8 +24,18 @@
 
         inherit (pkgs) lib;
 
+        target = {
+          x86_64-linux = "x86_64-unknown-linux-musl";
+          aarch64-linux = "aarch64-unknown-linux-musl";
+        }.${system};
+
+        # cc-rs reads CC_<triple> with underscores; cargo reads
+        # CARGO_TARGET_<TRIPLE>_LINKER upper-cased.
+        targetEnv = builtins.replaceStrings [ "-" ] [ "_" ] target;
+        targetEnvUpper = lib.toUpper targetEnv;
+
         rustToolchain = pkgs.rust-bin.stable.latest.default.override {
-          targets = [ "x86_64-unknown-linux-musl" ];
+          targets = [ target ];
         };
 
         craneLib = (crane.mkLib pkgs).overrideToolchain rustToolchain;
@@ -49,32 +59,35 @@
           go
         ];
 
-        redlib = craneLib.buildPackage {
+        redlib = craneLib.buildPackage ({
           inherit src;
           strictDeps = true;
           doCheck = false;
 
           nativeBuildInputs = buildInputs;
 
-          # btls-sys compiles BoringSSL via cmake for the musl target; the
-          # default (glibc) gcc cannot link `-static`, so hand it musl gcc.
-          CC_x86_64_unknown_linux_musl = "${muslCc}/bin/cc";
-          CXX_x86_64_unknown_linux_musl = "${muslCc}/bin/c++";
-          AS_x86_64_unknown_linux_musl = "${muslCc}/bin/cc";
-
           # bindgen (btls-sys) needs libclang at build-script time, and must
           # parse musl target headers, not the glibc host's.
           LIBCLANG_PATH = "${pkgs.libclang.lib}/lib";
           BINDGEN_EXTRA_CLANG_ARGS = "-isystem ${pkgs.pkgsMusl.musl.dev}/include";
 
-          # final link must use musl gcc so libstdc++/libc resolve to musl
-          # symbols (glibc libstdc++.a references __isoc23_strtoul, which musl
-          # does not have).
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER = "${muslCc}/bin/cc";
-
-          CARGO_BUILD_TARGET = "x86_64-unknown-linux-musl";
+          CARGO_BUILD_TARGET = target;
           CARGO_BUILD_RUSTFLAGS = "-C target-feature=+crt-static -L ${pkgs.pkgsMusl.gcc.cc}/lib";
-        };
+
+          meta = {
+            mainProgram = "redlib";
+            description = "Private front-end for Reddit";
+            homepage = "https://github.com/Nachtalb/redlib";
+            license = lib.licenses.agpl3Only;
+            platforms = [ "x86_64-linux" "aarch64-linux" ];
+          };
+        } // {
+          "CC_${targetEnv}" = "${muslCc}/bin/cc";
+          "CXX_${targetEnv}" = "${muslCc}/bin/c++";
+          "AS_${targetEnv}" = "${muslCc}/bin/cc";
+
+          "CARGO_TARGET_${targetEnvUpper}_LINKER" = "${muslCc}/bin/cc";
+        });
       in
       {
         checks = {
