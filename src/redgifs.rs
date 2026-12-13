@@ -1,5 +1,6 @@
 use crate::body::Body;
 use hyper::{Request, Response};
+use log::warn;
 use serde_json::Value;
 use std::sync::LazyLock;
 
@@ -21,8 +22,8 @@ pub async fn handler(req: Request<Body>) -> Result<Response<Body>, String> {
 		return proxy(req, &format!("https://media.redgifs.com/{}", path)).await;
 	}
 
-	match fetch_video_url(&format!("https://www.redgifs.com/watch/{}", path)).await.ok() {
-		Some(video_url) => {
+	match fetch_video_url(&format!("https://www.redgifs.com/watch/{}", path)).await {
+		Ok(video_url) => {
 			let filename = video_url.strip_prefix("https://media.redgifs.com/").unwrap_or(&video_url);
 			Ok(
 				Response::builder()
@@ -32,17 +33,24 @@ pub async fn handler(req: Request<Body>) -> Result<Response<Body>, String> {
 					.unwrap_or_default(),
 			)
 		}
-		None => Ok(Response::builder().status(404).body("RedGifs video not found".into()).unwrap_or_default()),
+		Err(e) => {
+			warn!("RedGifs video {path}: {e}");
+			Ok(Response::builder().status(404).body("RedGifs video not found".into()).unwrap_or_default())
+		}
 	}
 }
 
 async fn fetch_video_url(redgifs_url: &str) -> Result<String, String> {
 	let video_id = redgifs_url.split('/').next_back().and_then(|s| s.split('?').next()).ok_or("Invalid RedGifs URL")?;
 
-	let token = get_token().await?;
 	let api_url = format!("https://api.redgifs.com/v2/gifs/{}?views=yes", video_id);
 
-	let json = get_json(&api_url, Some(&token)).await?;
+	let mut json = get_json(&api_url, Some(&get_token().await?)).await?;
+	// RedGifs rejects a token once the IP or User-Agent it was issued to changes
+	if json["error"]["code"] == "Unauthorized" {
+		clear_token();
+		json = get_json(&api_url, Some(&get_token().await?)).await?;
+	}
 
 	// Prefer HD, fallback to SD
 	let hd_url = json["gif"]["urls"]["hd"].as_str();
@@ -71,7 +79,7 @@ async fn get_token() -> Result<String, String> {
 	Ok(token)
 }
 
-/// Forgets the cached token; called when the client switches its User-Agent.
+/// Forgets the cached token.
 pub(crate) fn clear_token() {
 	if let Ok(mut cache) = REDGIFS_TOKEN.lock() {
 		cache.0.clear();
