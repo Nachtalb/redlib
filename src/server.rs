@@ -24,7 +24,7 @@ use std::{
 };
 use time::OffsetDateTime;
 
-use crate::{body::Body, config, dbg_msg};
+use crate::{body::Body, config, dbg_msg, utils::disable_compression};
 
 const BANNED_USER_AGENTS: &[&str] = &[
 	"AI2Bot",
@@ -483,7 +483,7 @@ async fn new_boilerplate(
 /// Not cached: the header is the client's, and a cache keyed on it grows with
 /// every new value a client sends.
 fn determine_compressor(accept_encoding: String) -> Option<CompressionType> {
-	if accept_encoding.is_empty() {
+	if accept_encoding.is_empty() || disable_compression() {
 		return None;
 	};
 

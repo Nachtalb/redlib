@@ -144,6 +144,7 @@ impl InstanceInfo {
 				["Scrape comment prefetch", &effective(&self.config.scrape_comment_prefetch, "0")],
 				["Full URL", &effective(&self.config.full_url, "none")],
 				["Remove default feeds", &effective(&self.config.default_remove_default_feeds, "off")],
+				["Compression disabled", &effective(&self.config.disable_compression, "off")],
 			])
 			.with_header_row(["Settings"]),
 		);
