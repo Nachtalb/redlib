@@ -233,6 +233,9 @@ pub struct Config {
 
 	#[serde(rename = "REDLIB_ENDPOINTS_DUPLICATES")]
 	pub(crate) endpoints_duplicates: Option<String>,
+
+	#[serde(rename = "REDLIB_DISABLE_COMPRESSION")]
+	pub(crate) disable_compression: Option<String>
 }
 
 impl Config {
@@ -340,6 +343,7 @@ impl Config {
 			endpoints_search: parse("REDLIB_ENDPOINTS_SEARCH"),
 			endpoints_wiki: parse("REDLIB_ENDPOINTS_WIKI"),
 			endpoints_duplicates: parse("REDLIB_ENDPOINTS_DUPLICATES"),
+			disable_compression: parse("REDLIB_DISABLE_COMPRESSION"),
 		}
 	}
 }
@@ -432,6 +436,7 @@ fn get_setting_from_config(name: &str, config: &Config) -> Option<String> {
 		"REDLIB_ENDPOINTS_SEARCH" => config.endpoints_search.clone(),
 		"REDLIB_ENDPOINTS_WIKI" => config.endpoints_wiki.clone(),
 		"REDLIB_ENDPOINTS_DUPLICATES" => config.endpoints_duplicates.clone(),
+		"REDLIB_DISABLE_COMPRESSION" => config.disable_compression.clone(),
 		_ => None,
 	}
 }
