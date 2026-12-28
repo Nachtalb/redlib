@@ -359,6 +359,13 @@ pub async fn fetch(path: String, quarantine: bool) -> Result<(Value, &'static st
 	found
 }
 
+pub async fn sweep_cache() {
+	loop {
+		tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+		let _ = cached::CacheEvict::evict(&mut *FETCH_FRESH.write().await);
+	}
+}
+
 /// `fetch` without the stale fallback; the error says whether Reddit failed
 /// (blocked, rate limited, down) rather than answered.
 #[cached(max_size = 100, ttl_secs = 30)]

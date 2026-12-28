@@ -539,6 +539,8 @@ async fn main() {
 
 	println!("Running Redlib {} on {listener}!", env!("REDLIB_VERSION"));
 
+	tokio::spawn(redlib::backends::sweep_cache());
+
 	let server = app.listen(&listener);
 
 	// Run this server for... forever!
