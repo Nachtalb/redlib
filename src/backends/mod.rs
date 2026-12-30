@@ -363,6 +363,7 @@ pub async fn sweep_cache() {
 	loop {
 		tokio::time::sleep(std::time::Duration::from_secs(30)).await;
 		let _ = cached::CacheEvict::evict(&mut *FETCH_FRESH.write().await);
+		scraped::evict_expired().await;
 	}
 }
 

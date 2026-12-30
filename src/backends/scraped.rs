@@ -240,6 +240,10 @@ async fn thread(path: &str, quarantine: bool) -> Result<Value, String> {
 	Ok(json!([post, comments]))
 }
 
+pub async fn evict_expired() {
+	let _ = cached::CacheEvict::evict(&mut *COMMENTS.write().await);
+}
+
 /// Fetch the comment tree of a post as a Reddit API comment `Listing`.
 /// Unloaded comments become `more` stubs carrying their `cursor` and
 /// `more_query`, so they can be loaded later with `more`.
